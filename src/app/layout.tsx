@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next'
 import { ReminderRunner } from '@/components/ReminderRunner'
 import { ServiceWorker } from '@/components/PwaSupport'
+import { SyncRunner } from '@/components/SyncRunner'
 import { ToastProvider } from '@/components/Toast'
 import './globals.css'
 
@@ -34,6 +35,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
           <ServiceWorker />
           <ReminderRunner />
+          <SyncRunner />
         </ToastProvider>
       </body>
     </html>
