@@ -1,8 +1,9 @@
-// On-device data layer. Everything is stored in this browser's localStorage, so the app needs no
-// server or database and the data never leaves the phone. Same async shape the UI already uses.
+// On-device data layer. Everything is read from and written to this browser's localStorage, so the
+// app works offline. When sync is set up (see sync.ts), changes are also copied to the server.
 import type { Category, DailyTarget, Expense, Status, Summary, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
-import { addDays, isValidISO, parseISO, weekEndOf } from './dates'
+import { isValidISO, weekEndOf } from './dates'
+import { cleanItem, isMonday, KINDS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
 
 export interface TargetInput {
   title: string
@@ -19,7 +20,12 @@ interface DB {
   daily: DailyTarget[]
   weekly: WeeklyTarget[]
   expenses: Expense[]
+  /** Deleted items by record key, so that sync does not bring them back. */
+  deleted: Record<string, { kind: Kind; id: string; at: string }>
 }
+
+/** Fired after the user changes data on this device. */
+export const CHANGED_EVENT = 'tt-changed'
 
 const KEY = 'tt-data-v1'
 const BACKUP_KEY = 'tt-last-backup'
@@ -31,24 +37,37 @@ function readDB(): DB {
       daily: Array.isArray(d.daily) ? d.daily : [],
       weekly: Array.isArray(d.weekly) ? d.weekly : [],
       expenses: Array.isArray(d.expenses) ? d.expenses : [],
+      deleted: d.deleted ?? {},
     }
   } catch {
-    return { daily: [], weekly: [], expenses: [] }
+    return { daily: [], weekly: [], expenses: [], deleted: {} }
   }
 }
 
-function writeDB(db: DB) {
+function writeDB(db: DB, { notify = true } = {}) {
   try {
     localStorage.setItem(KEY, JSON.stringify(db))
   } catch {
     throw new Error('Could not save: this device is out of storage.')
   }
+  if (notify) window.dispatchEvent(new Event(CHANGED_EVENT))
+}
+
+/** Now, but always later than `prev`, so an edit still wins if another device's clock runs ahead. */
+const stamp = (prev?: string) => new Date(Math.max(Date.now(), prev ? Date.parse(prev) + 1 : 0)).toISOString()
+
+function removeItem(kind: Kind, id: string) {
+  const db = readDB()
+  const items = db[kind] as Item[]
+  const item = items.find((x) => x._id === id)
+  if (!item) return
+  db[kind] = items.filter((x) => x._id !== id) as never
+  db.deleted[recordKey(kind, id)] = { kind, id, at: stamp(item.updatedAt) }
+  writeDB(db)
 }
 
 /** Raw copy of everything stored on this device (used by reminders). */
 export const snapshot = (): DB => readDB()
-
-const isMonday = (s: string) => parseISO(s).getDay() === 1
 
 function check(c: Collection, v: Partial<TargetInput>, period?: string) {
   if (v.title !== undefined && (!v.title.trim() || v.title.trim().length > 200)) throw new Error('Title must be 1–200 characters')
@@ -104,16 +123,12 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         ;(t as unknown as Record<string, string>)[field(c)] = period
         if (c === 'weekly') (t as WeeklyTarget).weekEndDate = weekEndOf(period)
       }
-      t.updatedAt = new Date().toISOString()
+      t.updatedAt = stamp(t.updatedAt)
       writeDB(db)
       return t
     },
 
-    remove: async (id: string): Promise<void> => {
-      const db = readDB()
-      db[c] = list(db).filter((x) => x._id !== id) as never
-      writeDB(db)
-    },
+    remove: async (id: string): Promise<void> => removeItem(c, id),
   }
 }
 
@@ -147,7 +162,6 @@ export interface ExpenseInput {
 }
 
 const CATEGORY_IDS: string[] = CATEGORIES.map((c) => c.id)
-const round2 = (n: number) => Math.round(n * 100) / 100
 
 function checkExpense(v: Partial<ExpenseInput>) {
   if (v.amount !== undefined && (!Number.isFinite(v.amount) || v.amount <= 0 || v.amount > 1e9)) throw new Error('Enter an amount greater than 0')
@@ -190,16 +204,12 @@ const expenses = {
     if (v.category !== undefined) e.category = v.category
     if (v.note !== undefined) e.note = v.note.trim()
     if (v.date !== undefined) e.date = v.date
-    e.updatedAt = new Date().toISOString()
+    e.updatedAt = stamp(e.updatedAt)
     writeDB(db)
     return e
   },
 
-  remove: async (id: string): Promise<void> => {
-    const db = readDB()
-    db.expenses = db.expenses.filter((x) => x._id !== id)
-    writeDB(db)
-  },
+  remove: async (id: string): Promise<void> => removeItem('expenses', id),
 
   all: async (): Promise<Expense[]> => readDB().expenses.sort(newestFirst),
 }
@@ -224,7 +234,8 @@ export interface BackupInfo {
 }
 
 export function exportData(): { json: string; counts: BackupInfo } {
-  const db = readDB()
+  const { daily, weekly, expenses } = readDB()
+  const db = { daily, weekly, expenses }
   const json = JSON.stringify({ app: 'target-tracker', version: 1, exportedAt: new Date().toISOString(), ...db }, null, 2)
   try {
     localStorage.setItem(BACKUP_KEY, String(Date.now()))
@@ -250,28 +261,60 @@ export function importData(text: string): BackupInfo {
   } catch {
     throw new Error('That file is not a valid backup.')
   }
-  const okBase = (t: Record<string, unknown>) =>
-    typeof t._id === 'string' && typeof t.title === 'string' && t.title.trim() && STATUSES.includes(t.status as Status)
-  const daily = (Array.isArray(parsed.daily) ? parsed.daily : []) as DailyTarget[]
-  const weekly = (Array.isArray(parsed.weekly) ? parsed.weekly : []) as WeeklyTarget[]
-  const spend = (Array.isArray(parsed.expenses) ? parsed.expenses : []) as Expense[]
-  if (!daily.length && !weekly.length && !spend.length && !('daily' in parsed || 'weekly' in parsed || 'expenses' in parsed)) throw new Error('That file is not a Target Tracker backup.')
-  const goodDaily = daily.filter((t) => okBase(t as never) && isValidISO(t.date))
-  const goodWeekly = weekly.filter((t) => okBase(t as never) && isValidISO(t.weekStartDate) && isMonday(t.weekStartDate))
-    .map((t) => ({ ...t, weekEndDate: addDays(t.weekStartDate, 6) }))
-
-  const goodSpend = spend
-    .filter((e) => typeof e._id === 'string' && Number.isFinite(e.amount) && e.amount > 0 && isValidISO(e.date))
-    .map((e) => ({ ...e, amount: round2(e.amount), category: CATEGORY_IDS.includes(e.category) ? e.category : ('other' as const), note: typeof e.note === 'string' ? e.note.slice(0, 200) : '' }))
+  const read = <T extends Item>(kind: Kind, list: unknown) =>
+    (Array.isArray(list) ? list : []).map((x) => cleanItem(kind, x) as T | null).filter((x): x is T => x !== null)
+  if (!KINDS.some((k) => k in parsed)) throw new Error('That file is not a Target Tracker backup.')
+  const good = {
+    daily: read<DailyTarget>('daily', parsed.daily),
+    weekly: read<WeeklyTarget>('weekly', parsed.weekly),
+    expenses: read<Expense>('expenses', parsed.expenses),
+  }
 
   const db = readDB()
-  const merge = <T extends { _id: string }>(into: T[], add: T[]) => {
+  // Restored items are stamped as new edits, so sync keeps them even if they were deleted since.
+  const merge = <T extends Item>(kind: Kind, into: T[], add: T[]) => {
     const byId = new Map(into.map((t) => [t._id, t]))
-    for (const t of add) byId.set(t._id, t)
+    for (const t of add) {
+      const key = recordKey(kind, t._id)
+      byId.set(t._id, { ...t, updatedAt: stamp(db.deleted[key]?.at ?? byId.get(t._id)?.updatedAt) })
+      delete db.deleted[key]
+    }
     return [...byId.values()]
   }
-  writeDB({ daily: merge(db.daily, goodDaily), weekly: merge(db.weekly, goodWeekly), expenses: merge(db.expenses, goodSpend) })
-  return { daily: goodDaily.length, weekly: goodWeekly.length, expenses: goodSpend.length }
+  const daily = merge('daily', db.daily, good.daily)
+  const weekly = merge('weekly', db.weekly, good.weekly)
+  const spend = merge('expenses', db.expenses, good.expenses)
+  writeDB({ daily, weekly, expenses: spend, deleted: db.deleted })
+  return { daily: good.daily.length, weekly: good.weekly.length, expenses: good.expenses.length }
+}
+
+// ---- Sync ----
+
+/** Everything on this device, deletions included. */
+export function localRecords(): SyncRecord[] {
+  const db = readDB()
+  return [
+    ...KINDS.flatMap((kind) => (db[kind] as Item[]).map((data) => ({ kind, id: data._id, updatedAt: data.updatedAt, data }))),
+    ...Object.values(db.deleted).map(({ kind, id, at }) => ({ kind, id, updatedAt: at, data: null })),
+  ]
+}
+
+/** Applies server records that are newer than this device's copy. Returns whether anything changed. */
+export function applyRemote(records: SyncRecord[]): boolean {
+  const db = readDB()
+  const local = new Map(localRecords().map((r) => [recordKey(r.kind, r.id), r.updatedAt]))
+  const newer = records.filter((r) => r.updatedAt > (local.get(recordKey(r.kind, r.id)) ?? ''))
+  for (const { kind, id, updatedAt, data } of newer) {
+    const rest = (db[kind] as Item[]).filter((x) => x._id !== id)
+    db[kind] = (data ? [...rest, data] : rest) as never
+    if (data) delete db.deleted[recordKey(kind, id)]
+    else db.deleted[recordKey(kind, id)] = { kind, id, at: updatedAt }
+  }
+  if (!newer.length) return false
+  db.daily.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  db.weekly.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  writeDB(db, { notify: false })
+  return true
 }
 
 /** Asks the browser not to evict this app's data when storage is low. */
