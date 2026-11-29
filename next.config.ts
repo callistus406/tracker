@@ -1,8 +1,7 @@
 import type { NextConfig } from 'next'
 
-// Fully static site: all data lives on the device, so there is no server to run.
+// Pages are static; the server exists for /api/sync (MongoDB).
 const nextConfig: NextConfig = {
-  output: 'export',
   trailingSlash: true,
 }
 
