@@ -4,6 +4,7 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
 import { addDays, formatLong, isValidISO, today, weekStartOf } from '@/lib/dates'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import { useTargets } from '@/lib/useTargets'
 import { summarize } from './Progress'
 import { PeriodNav } from './PeriodNav'
@@ -23,12 +24,13 @@ export default function DailyView() {
   const weekStart = weekStartOf(date)
   const [week, setWeek] = useState<Record<string, { total: number; completed: number }>>({})
   const count = t.items.length
+  const version = useSyncVersion()
   useEffect(() => {
     api.history
       .daily(weekStart, addDays(weekStart, 6))
       .then((rows) => setWeek(Object.fromEntries(rows.map((r) => [r.key, r]))))
       .catch(() => {})
-  }, [weekStart, count])
+  }, [weekStart, count, version])
   const live = summarize(t.items)
 
   return (

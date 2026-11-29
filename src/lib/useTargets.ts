@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TargetInput, UpdateInput } from './api'
+import { useSyncVersion } from './useSyncVersion'
 import type { Status, Target } from '@/types'
 
 export interface Adapter<T extends Target> {
@@ -25,7 +26,7 @@ export function useTargets<T extends Target>(adapter: Adapter<T>, key: string) {
     setError(null)
     adapter
       .list(key)
-      .then((r) => !stale && setItems(r))
+      .then((r) => !stale && setItems(r.filter((x) => !pending.current.has(x._id)))) // hide deletes awaiting undo
       .catch((e: Error) => !stale && setError(e.message))
       .finally(() => !stale && setLoading(false))
     return () => {
@@ -33,7 +34,8 @@ export function useTargets<T extends Target>(adapter: Adapter<T>, key: string) {
     }
   }, [adapter, key])
 
-  useEffect(() => load(), [load])
+  const version = useSyncVersion()
+  useEffect(() => load(), [load, version])
 
   /** Create in `period` (defaults to the current day/week). Only shown here if it lands here. */
   const add = async (v: TargetInput, period = key) => {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type ExpenseInput } from './api'
+import { useSyncVersion } from './useSyncVersion'
 import type { Expense } from '@/types'
 
 const UNDO_MS = 5000
@@ -19,14 +20,15 @@ export function useExpenses(from: string, to: string) {
     setError(null)
     api.expenses
       .list(from, to)
-      .then((r) => !stale && setItems(r))
+      .then((r) => !stale && setItems(r.filter((x) => !pending.current.has(x._id)))) // hide deletes awaiting undo
       .catch((e: Error) => !stale && setError(e.message))
       .finally(() => !stale && setLoading(false))
     return () => {
       stale = true
     }
   }, [from, to])
-  useEffect(() => load(), [load])
+  const version = useSyncVersion()
+  useEffect(() => load(), [load, version])
 
   const inRange = (e: Expense) => e.date >= from && e.date <= to
 

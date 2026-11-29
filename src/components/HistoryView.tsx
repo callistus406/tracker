@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { ProgressBar } from '@/components/Progress'
 import { api } from '@/lib/api'
 import { addDays, currentWeekStart, formatRange, formatShort, today, weekEndOf, weekNumber } from '@/lib/dates'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import type { Summary } from '@/types'
 
 type Tab = 'daily' | 'weekly'
@@ -41,12 +42,13 @@ export default function HistoryView() {
   const [tab, setTab] = useState<Tab>('daily')
   const [rows, setRows] = useState<Summary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const version = useSyncVersion()
 
   useEffect(() => {
     setRows(null)
     setError(null)
     api.history[tab]().then(setRows).catch((e: Error) => setError(e.message))
-  }, [tab])
+  }, [tab, version])
 
   return (
     <div className="space-y-4">
