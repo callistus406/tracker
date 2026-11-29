@@ -5,7 +5,7 @@ import { exportData, importData, lastBackup } from '@/lib/api'
 import { toISO } from '@/lib/dates'
 import { useToast } from './Toast'
 
-/** Your data lives only on this phone, so a backup file is the safety net. */
+/** A backup file is the safety net, especially when sync is not set up. */
 export function BackupCard() {
   const toast = useToast()
   const file = useRef<HTMLInputElement>(null)
@@ -42,8 +42,8 @@ export function BackupCard() {
     <section id="backup" className="rounded-2xl border border-line bg-surface p-5">
       <h2 className="font-semibold">Backup &amp; restore</h2>
       <p className="mt-1 text-sm text-muted">
-        Your targets and expenses are stored only on this phone. Save a backup file now and then, for example before changing
-        phones or clearing browser data.
+        Without sync, your targets and expenses are stored only on this phone. Save a backup file now and then, for example
+        before changing phones or clearing browser data.
       </p>
       <p className="mt-2 text-xs text-muted">
         Last backup: {last ? new Date(last).toLocaleDateString('en-US', { dateStyle: 'medium' }) : 'never'}

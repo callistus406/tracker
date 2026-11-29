@@ -13,6 +13,7 @@ import {
 } from '@/lib/reminders'
 import { CURRENCIES, loadSpend, saveSpend, type SpendSettings } from '@/lib/spend'
 import { BackupCard } from './BackupCard'
+import { SyncCard } from './SyncCard'
 import { useToast } from './Toast'
 
 type Theme = 'system' | 'light' | 'dark'
@@ -219,6 +220,8 @@ export default function SettingsView() {
           ))}
         </div>
       </section>
+
+      <SyncCard />
 
       <BackupCard />
     </div>

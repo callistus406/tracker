@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { api, hasData, lastBackup } from '@/lib/api'
+import { syncStatus } from '@/lib/sync'
 import { anyEnabled, loadSettings } from '@/lib/reminders'
 import { loadSpend, money, monthBounds, monthKey, sumOf, DEFAULT_SPEND, type SpendSettings } from '@/lib/spend'
 import { useExpenses } from '@/lib/useExpenses'
@@ -87,12 +88,12 @@ export default function DashboardView() {
   const monthTotal = sumOf(spent.items)
   const todayTotal = sumOf(spent.items.filter((e) => e.date === date))
 
-  // Data lives only on this phone: gently remind to back up every couple of weeks.
+  // Without sync, data lives only on this phone: gently remind to back up every couple of weeks.
   const [needsBackup, setNeedsBackup] = useState(false)
   useEffect(() => {
     setCfg(loadSpend())
     const last = lastBackup()
-    setNeedsBackup(hasData() && (!last || Date.now() - last > 14 * 86_400_000))
+    setNeedsBackup(!syncStatus().connected && hasData() && (!last || Date.now() - last > 14 * 86_400_000))
     try {
       setNudge(!anyEnabled(loadSettings()) && !localStorage.getItem('tt-nudge-reminders'))
     } catch {}
