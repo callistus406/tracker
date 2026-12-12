@@ -59,7 +59,8 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
   const [links, setLinks] = useState<Link[]>(initial?.links ?? [])
   const [newUrl, setNewUrl] = useState('')
   const [newLinkTitle, setNewLinkTitle] = useState('')
-  const [carry, setCarry] = useState(initial?.carry ?? false)
+  // New targets carry over unless this is unticked; an existing target shows what it has.
+  const [carry, setCarry] = useState(initial?._id ? !!initial.carry : true)
   const [goalId, setGoalId] = useState(initial?.goalId ?? '')
   const [repeat, setRepeat] = useState<RepeatFreq | ''>('')
   const [goals, setGoals] = useState<WeeklyTarget[]>([])
@@ -67,7 +68,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
   const [error, setError] = useState<string | null>(null)
   // The optional fields stay folded away unless editing a target that already uses one of them.
   const [more, setMore] = useState(
-    Boolean(initial && (initial.description || initial.tags?.length || initial.subtasks?.length || initial.links?.length || initial.carry || initial.goalId)),
+    Boolean(initial && (initial.description || initial.tags?.length || initial.subtasks?.length || initial.links?.length || initial.goalId)),
   )
   const titleRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLFormElement>(null)
@@ -151,7 +152,8 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
         tags: cleanTags(tagsText.split(/[\s,]+/)),
         subtasks: subs,
         links: allLinks,
-        ...(noun === 'day' && { remindAt, carry, goalId, ...(repeat && !initial && { repeat }) }),
+        carry,
+        ...(noun === 'day' && { remindAt, goalId, ...(repeat && !initial && { repeat }) }),
       })
       onClose()
     } catch (err) {
@@ -231,7 +233,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
         {noun === 'day' && (
           <div className="mb-5 text-sm font-medium">
             <label htmlFor="remind">
-              Remind me at <span className="font-normal text-muted">(optional)</span>
+              Start time / reminder <span className="font-normal text-muted">(optional)</span>
             </label>
             <div className="mt-1 flex items-center gap-2">
               <input id="remind" type="time" value={remindAt} onChange={(e) => setRemindAt(e.target.value)} className={`${field} mt-0 flex-1`} />
@@ -361,6 +363,15 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
           </div>
         </div>
 
+        {noun === 'week' && (
+          <label className="mb-4 flex items-center gap-3 text-sm font-medium">
+            <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} className="size-5 accent-[var(--accent)]" />
+            <span>
+              Carry over if unfinished
+              <span className="block text-xs font-normal text-muted">On by default: moves to the current week on its own once its week has passed</span>
+            </span>
+          </label>
+        )}
         {noun === 'day' && (
           <>
             {goals.length > 0 && (
@@ -378,7 +389,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
               <input type="checkbox" checked={carry} onChange={(e) => setCarry(e.target.checked)} className="size-5 accent-[var(--accent)]" />
               <span>
                 Carry over if unfinished
-                <span className="block text-xs font-normal text-muted">Moves to today on its own once the day has passed</span>
+                <span className="block text-xs font-normal text-muted">On by default: moves to today on its own once the day has passed</span>
               </span>
             </label>
             {!initial && date && (
