@@ -2,18 +2,22 @@
 // so the preview in the dialog and the import itself agree on what is valid.
 import type { Link, Status, Subtask } from '@/types'
 import { STATUSES } from '@/types'
-import { isValidISO, weekStartOf } from './dates'
+import { addDays, isValidISO, parseISO, toISO, weekStartOf } from './dates'
 import { cleanDuration, cleanTags, cleanUrl, MAX_DURATION, MAX_LINKS, MAX_SUBTASKS } from './records'
 import type { TargetInput } from './api'
 
 export const MAX_PLAN_BYTES = 200_000
 export const MAX_PLAN_TARGETS = 100
 export const MAX_PLAN_WEEKS = 60
+const MAX_PLAN_DAYS = 120
+
+/** A target in a plan; `date` is the day it belongs to, when the plan says (or its title says) which. */
+export type PlanTarget = TargetInput & { date?: string }
 
 export interface PlanWeek {
   /** Monday of the week the targets go into. */
   week: string
-  targets: TargetInput[]
+  targets: PlanTarget[]
 }
 
 export interface PlanPreview {
@@ -21,6 +25,25 @@ export interface PlanPreview {
   /** One line per target that was left out, so the user can fix the file. */
   problems: string[]
 }
+
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+/**
+ * The date in a title like "Monday, Dec 28, 2026 — Unit economics", or undefined. The weekday has to
+ * match the date, so a typo is not silently turned into the wrong day.
+ */
+export function dateFromTitle(title: string): string | undefined {
+  const m = /^\s*([A-Za-z]{3,9})\.?,?\s+([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})\b/.exec(title)
+  if (!m) return undefined
+  const weekday = DAY_NAMES.findIndex((d) => d.startsWith(m[1].toLowerCase()) && m[1].length >= 3)
+  const month = MONTH_NAMES.indexOf(m[2].slice(0, 3).toLowerCase())
+  if (weekday < 0 || month < 0) return undefined
+  const date = toISO(new Date(Number(m[4]), month, Number(m[3])))
+  return isValidISO(date) && parseISO(date).getMonth() === month && parseISO(date).getDay() === weekday ? date : undefined
+}
+
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
 
@@ -65,7 +88,7 @@ function parseLinks(x: unknown, label: string, problems: string[]): Link[] {
 }
 
 /** A target as the plan describes it, or null (with the reason in `problems`) when it can't be used. */
-function parseTarget(x: unknown, n: number, problems: string[]): TargetInput | null {
+function parseTarget(x: unknown, n: number, week: string, problems: string[]): PlanTarget | null {
   const raw = typeof x === 'string' ? { title: x } : x
   if (!isObject(raw)) {
     problems.push(`Target ${n}: expected an object or a title`)
@@ -90,6 +113,22 @@ function parseTarget(x: unknown, n: number, problems: string[]): TargetInput | n
     problems.push(`${label}: "durationMin" must be a whole number of minutes from 1 to ${MAX_DURATION}`)
     return null
   }
+  let date: string | undefined
+  if (raw.date !== undefined) {
+    if (typeof raw.date !== 'string' || !isValidISO(raw.date)) {
+      problems.push(`${label}: "date" must be a date like 2026-12-28`)
+      return null
+    }
+    date = raw.date
+  } else {
+    // A day named in the title only counts when it is inside the week the target is filed under.
+    const named = dateFromTitle(title)
+    if (named && named >= week && named <= addDays(week, 6)) date = named
+  }
+  if (raw.remindAt !== undefined && !(typeof raw.remindAt === 'string' && TIME.test(raw.remindAt))) {
+    problems.push(`${label}: "remindAt" must be a time like 09:30`)
+    return null
+  }
   const tags = cleanTags(raw.tags)
   const subtasks = parseSubtasks(raw.subtasks, label, problems)
   const links = parseLinks(raw.links, label, problems)
@@ -101,6 +140,8 @@ function parseTarget(x: unknown, n: number, problems: string[]): TargetInput | n
     ...(subtasks.length && { subtasks }),
     ...(links.length && { links }),
     ...(raw.durationMin !== undefined && { durationMin: raw.durationMin as number }),
+    ...(raw.remindAt !== undefined && { remindAt: raw.remindAt as string }),
+    ...(date && { date }),
   }
 }
 
@@ -116,8 +157,8 @@ function parseWeek(list: unknown[], week: string, problems: string[], prefix: st
   if (list.length > MAX_PLAN_TARGETS) own.push(`Only the first ${MAX_PLAN_TARGETS} targets are used.`)
   const targets = list
     .slice(0, MAX_PLAN_TARGETS)
-    .map((x, i) => parseTarget(x, i + 1, own))
-    .filter((t): t is TargetInput => t !== null)
+    .map((x, i) => parseTarget(x, i + 1, week, own))
+    .filter((t): t is PlanTarget => t !== null)
   problems.push(...own.map((p) => prefix + p))
   return targets.length ? { week, targets } : null
 }
@@ -126,11 +167,14 @@ function parseWeek(list: unknown[], week: string, problems: string[], prefix: st
  * Accepts any of:
  *  - a list of targets (they go to `fallbackWeek`),
  *  - `{ "week"?: "YYYY-MM-DD", "targets": [...] }` for one week,
- *  - `{ "weeks": [{ "week": "YYYY-MM-DD", "targets": [...] }, ...] }` for several weeks.
+ *  - `{ "weeks": [{ "week": "YYYY-MM-DD", "targets": [...] }, ...] }` for several weeks,
+ *  - `{ "date": "YYYY-MM-DD", "targets": [...] }` for one day, or `{ "days": [{ "date", "targets" }, ...] }`
+ *    for several: every target without its own `date` goes on that day.
  * `week` may be any date in the week. Other fields (plan name, phase, titles…) are ignored.
+ * With `fallbackDate` (importing from the Daily page), a plain list goes on that day.
  * Throws when nothing can be imported.
  */
-export function parsePlan(text: string, fallbackWeek: string): PlanPreview {
+export function parsePlan(text: string, fallbackWeek: string, fallbackDate?: string): PlanPreview {
   if (text.length > MAX_PLAN_BYTES) throw new Error('That plan is too large (max 200 KB).')
   let parsed: unknown
   try {
@@ -141,7 +185,19 @@ export function parsePlan(text: string, fallbackWeek: string): PlanPreview {
   const problems: string[] = []
   const weeks: PlanWeek[] = []
 
-  if (isObject(parsed) && Array.isArray(parsed.weeks)) {
+  const onDay = (found: PlanWeek | null, date: string) => found && { ...found, targets: found.targets.map((t) => ({ ...t, date: t.date ?? date })) }
+
+  if (isObject(parsed) && (Array.isArray(parsed.days) || (typeof parsed.date === 'string' && Array.isArray(parsed.targets)))) {
+    const days: unknown[] = Array.isArray(parsed.days) ? parsed.days : [parsed]
+    if (days.length > MAX_PLAN_DAYS) problems.push(`Only the first ${MAX_PLAN_DAYS} days are used.`)
+    days.slice(0, MAX_PLAN_DAYS).forEach((d, i) => {
+      const where = days.length > 1 ? `Day ${i + 1}: ` : ''
+      if (!isObject(d) || !Array.isArray(d.targets)) throw new Error(`${where}expected an object with a "targets" list.`)
+      if (typeof d.date !== 'string' || !isValidISO(d.date)) throw new Error(`${where}"date" must be a date like 2026-12-28.`)
+      const found = onDay(parseWeek(d.targets, weekStartOf(d.date), problems, where), d.date)
+      if (found) weeks.push(found)
+    })
+  } else if (isObject(parsed) && Array.isArray(parsed.weeks)) {
     if (parsed.weeks.length > MAX_PLAN_WEEKS) problems.push(`Only the first ${MAX_PLAN_WEEKS} weeks are used.`)
     parsed.weeks.slice(0, MAX_PLAN_WEEKS).forEach((w: unknown, i: number) => {
       const where = `Week ${i + 1}: `
@@ -154,14 +210,20 @@ export function parsePlan(text: string, fallbackWeek: string): PlanPreview {
   } else {
     const list = Array.isArray(parsed) ? parsed : isObject(parsed) ? parsed.targets : undefined
     if (!Array.isArray(list)) throw new Error('Expected a list of targets, an object with a "targets" list, or an object with a "weeks" list.')
-    const found = parseWeek(list, readWeek(isObject(parsed) ? parsed.week : undefined, fallbackWeek, ''), problems, '')
-    if (found) weeks.push(found)
+    const named = isObject(parsed) && parsed.week !== undefined
+    const week = fallbackDate && !named ? weekStartOf(fallbackDate) : readWeek(isObject(parsed) ? parsed.week : undefined, fallbackWeek, '')
+    const found = parseWeek(list, week, problems, '')
+    const placed = fallbackDate && !named ? onDay(found, fallbackDate) : found
+    if (placed) weeks.push(placed)
   }
 
   if (!weeks.length) throw new Error(problems[0] ?? 'The plan has no targets.')
   // Two entries for the same week are merged, so the duplicate check sees them together.
-  const merged = [...weeks.reduce((m, w) => m.set(w.week, [...(m.get(w.week) ?? []), ...w.targets]), new Map<string, TargetInput[]>())]
+  const merged = [...weeks.reduce((m, w) => m.set(w.week, [...(m.get(w.week) ?? []), ...w.targets]), new Map<string, PlanTarget[]>())]
   return { weeks: merged.map(([week, targets]) => ({ week, targets })), problems }
 }
+
+/** How many targets name a day, so the import can offer to put them on the Daily page. */
+export const plannedDayCount = (p: PlanPreview) => p.weeks.reduce((n, w) => n + w.targets.filter((t) => t.date).length, 0)
 
 export const planTargetCount = (p: PlanPreview) => p.weeks.reduce((n, w) => n + w.targets.length, 0)
