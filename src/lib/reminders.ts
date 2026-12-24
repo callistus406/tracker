@@ -1,40 +1,19 @@
 // Reminders. Everything is on-device: a browser can only show a notification while the app is open
 // or running in the background, so there is also a calendar export (.ics) for alerts that always fire.
+// Closed-app notifications are optional and come from the server (see push.ts).
 import { snapshot } from './api'
-import { addDays, parseISO, toISO, today, weekStartOf } from './dates'
+import { addDays, now as clock, parseISO, toISO, today, weekStartOf } from './dates'
+import { computeDue, DEFAULT_SETTINGS, normalizeSettings, type Due, type ReminderSettings } from './reminderRules'
 
-interface Slot {
-  on: boolean
-  time: string
-}
-export interface ReminderSettings {
-  morning: Slot
-  evening: Slot
-  weekly: Slot
-  expenses: Slot
-}
-
-export const DEFAULT_SETTINGS: ReminderSettings = {
-  morning: { on: false, time: '08:00' },
-  evening: { on: false, time: '20:00' },
-  weekly: { on: false, time: '18:00' },
-  expenses: { on: false, time: '21:00' },
-}
+export type { Due, ReminderSettings }
+export { DEFAULT_SETTINGS }
 
 const SETTINGS_KEY = 'tt-reminders-v1'
 const FIRED_KEY = 'tt-fired-v1'
-/** A reminder that is more than this late is skipped (the target just shows as overdue instead). */
-const WINDOW_MIN = 180
 
 export function loadSettings(): ReminderSettings {
   try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '')
-    return {
-      morning: { ...DEFAULT_SETTINGS.morning, ...s.morning },
-      evening: { ...DEFAULT_SETTINGS.evening, ...s.evening },
-      weekly: { ...DEFAULT_SETTINGS.weekly, ...s.weekly },
-      expenses: { ...DEFAULT_SETTINGS.expenses, ...s.expenses },
-    }
+    return normalizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? ''))
   } catch {
     return DEFAULT_SETTINGS
   }
@@ -48,61 +27,9 @@ export function saveSettings(s: ReminderSettings) {
 
 export const anyEnabled = (s: ReminderSettings) => s.morning.on || s.evening.on || s.weekly.on || s.expenses.on
 
-const minutes = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5))
-const inWindow = (t: string, nowMin: number) => nowMin >= minutes(t) && nowMin - minutes(t) <= WINDOW_MIN
-const short = (s: string, n = 60) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-
-export interface Due {
-  id: string
-  title: string
-  body: string
-  url: string
-}
-
 /** Everything that should have fired by `now` (callers skip the ones already fired). */
-export function dueReminders(now = new Date()): Due[] {
-  const s = loadSettings()
-  const db = snapshot()
-  const day = toISO(now)
-  const nowMin = now.getHours() * 60 + now.getMinutes()
-  const out: Due[] = []
-
-  const open = db.daily.filter((t) => t.date === day && t.status !== 'completed')
-  for (const t of open) {
-    if (t.remindAt && inWindow(t.remindAt, nowMin)) {
-      out.push({ id: `t:${t._id}:${t.remindAt}`, title: short(t.title), body: `Reminder for ${t.remindAt}`, url: '/daily/' })
-    }
-  }
-
-  if (s.morning.on && inWindow(s.morning.time, nowMin)) {
-    out.push({
-      id: `morning:${day}`,
-      title: 'Good morning',
-      body: open.length ? `${plural(open.length, 'target')} for today: ${short(open[0].title)}${open.length > 1 ? '…' : ''}` : 'Nothing planned yet. Add today’s targets.',
-      url: '/daily/',
-    })
-  }
-
-  if (s.evening.on && open.length && inWindow(s.evening.time, nowMin)) {
-    out.push({ id: `evening:${day}`, title: 'Evening check-in', body: `${plural(open.length, 'target')} still open today.`, url: '/daily/' })
-  }
-
-  if (s.expenses.on && inWindow(s.expenses.time, nowMin) && !db.expenses.some((e) => e.date === day)) {
-    out.push({ id: `expenses:${day}`, title: 'Log your expenses', body: 'Nothing logged today. Add what you spent.', url: '/expenses/' })
-  }
-
-  if (s.weekly.on && now.getDay() === 0 && inWindow(s.weekly.time, nowMin)) {
-    const week = db.weekly.filter((t) => t.weekStartDate === weekStartOf(day))
-    const done = week.filter((t) => t.status === 'completed').length
-    out.push({
-      id: `weekly:${day}`,
-      title: 'Weekly review',
-      body: week.length ? `${done} of ${week.length} weekly targets done. Plan next week?` : 'Plan your targets for next week.',
-      url: '/weekly/',
-    })
-  }
-  return out
+export function dueReminders(at = clock()): Due[] {
+  return computeDue(loadSettings(), snapshot(), { day: toISO(at), minutes: at.getHours() * 60 + at.getMinutes(), dow: at.getDay() })
 }
 
 // ---- Already-fired bookkeeping (one list per day) ----
