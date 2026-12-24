@@ -1,10 +1,27 @@
 export type Status = 'not_started' | 'in_progress' | 'completed'
 
+export interface Subtask {
+  id: string
+  title: string
+  done: boolean
+}
+
 export interface Target {
   _id: string
   title: string
   description: string
   status: Status
+  /** Lower-case labels without "#". */
+  tags?: string[]
+  subtasks?: Subtask[]
+  /** The day/week it was moved from, shown as a hint on the item. */
+  movedFrom?: string
+  /** Minutes spent in focus sessions on it. */
+  focusMin?: number
+  /** Planned time for it, in minutes (1–1440). Starting its timer counts down this long. */
+  durationMin?: number
+  /** Manual position within its day/week; unset means "by creation time". */
+  order?: number
   createdAt: string
   updatedAt: string
 }
@@ -12,6 +29,12 @@ export interface DailyTarget extends Target {
   date: string
   /** Optional reminder time, "HH:MM" (24h, local). */
   remindAt?: string
+  /** When still open after its day, moves itself to today. */
+  carry?: boolean
+  /** Weekly target (id) this one contributes to. */
+  goalId?: string
+  /** Set when a recurring rule created it. */
+  ruleId?: string
 }
 export interface WeeklyTarget extends Target {
   weekStartDate: string
@@ -54,6 +77,83 @@ export interface Expense {
   note: string
   /** YYYY-MM-DD, local time. */
   date: string
+  /** Set when a recurring rule created it. */
+  ruleId?: string
   createdAt: string
   updatedAt: string
 }
+
+export type RepeatFreq = 'daily' | 'weekdays' | 'weekly' | 'monthly'
+export interface Repeat {
+  freq: RepeatFreq
+  /** weekly: 0 (Sunday) – 6; monthly: 1–31 (short months use their last day). */
+  day?: number
+}
+export const FREQ_LABEL: Record<RepeatFreq, string> = {
+  daily: 'Every day',
+  weekdays: 'Every weekday',
+  weekly: 'Every week',
+  monthly: 'Every month',
+}
+
+/** A recurring daily target or expense. Its instances get the id `ruleId:date`. */
+export interface Rule {
+  _id: string
+  what: 'target' | 'expense'
+  /** Target title, or the note of an expense. */
+  title: string
+  description: string
+  tags?: string[]
+  /** Targets only. */
+  remindAt?: string
+  /** Targets only: planned minutes, copied onto each target it creates. */
+  durationMin?: number
+  /** Expenses only. */
+  amount?: number
+  category?: Category
+  repeat: Repeat
+  startDate: string
+  endDate?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface TemplateItem {
+  title: string
+  description: string
+  tags?: string[]
+  remindAt?: string
+  durationMin?: number
+}
+/** A reusable list of daily targets. */
+export interface Template {
+  _id: string
+  name: string
+  items: TemplateItem[]
+  createdAt: string
+  updatedAt: string
+}
+
+export type MarkType = 'rest' | 'mood' | 'intention'
+/**
+ * A small per-day or per-week note. The id is `type:key`, so there is at most one of each:
+ * `rest:<date>` (a day that does not break the streak), `mood:<date>` (value 1–5) and
+ * `intention:<Monday>` (text for the week).
+ */
+export interface Mark {
+  _id: string
+  type: MarkType
+  /** YYYY-MM-DD; the Monday for an intention. */
+  key: string
+  value?: number
+  text?: string
+  createdAt: string
+  updatedAt: string
+}
+export const MOODS = [
+  { value: 1, emoji: '😞', label: 'Rough' },
+  { value: 2, emoji: '🙁', label: 'Low' },
+  { value: 3, emoji: '😐', label: 'Okay' },
+  { value: 4, emoji: '🙂', label: 'Good' },
+  { value: 5, emoji: '😄', label: 'Great' },
+] as const
