@@ -1,9 +1,12 @@
 // On-device data layer. Everything is read from and written to this browser's localStorage, so the
 // app works offline. When sync is set up (see sync.ts), changes are also copied to the server.
-import type { Category, DailyTarget, Expense, Status, Summary, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Expense, Mark, MarkType, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
-import { isValidISO, weekEndOf } from './dates'
-import { cleanItem, isMonday, KINDS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { addDays, isValidISO, today, weekEndOf, weekStartOf } from './dates'
+import { cleanDuration, cleanItem, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { byOrder } from './order'
+import { instances } from './recurrence'
+import { SEED_PREFIX, type SeedData } from './seed'
 
 export interface TargetInput {
   title: string
@@ -11,15 +14,32 @@ export interface TargetInput {
   status?: Status
   /** Daily only: "HH:MM" reminder time; empty string or null clears it. */
   remindAt?: string | null
+  tags?: string[]
+  subtasks?: Subtask[]
+  /** Daily only: move to today if still open after its day. */
+  carry?: boolean
+  /** Daily only: the weekly target this contributes to; null clears it. */
+  goalId?: string | null
+  /** Manual position; set by the reorder actions. */
+  order?: number
+  /** Planned minutes (1–1440); null clears it. */
+  durationMin?: number | null
+}
+/** Adds minutes of focus time to a target (used by the focus timer). */
+export interface FocusInput {
+  addFocus?: number
 }
 /** `period` moves the target to another day (daily) or week start (weekly). */
-export type UpdateInput = Partial<TargetInput> & { period?: string }
+export type UpdateInput = Partial<TargetInput> & FocusInput & { period?: string }
 
 type Collection = 'daily' | 'weekly'
 interface DB {
   daily: DailyTarget[]
   weekly: WeeklyTarget[]
   expenses: Expense[]
+  rules: Rule[]
+  templates: Template[]
+  marks: Mark[]
   /** Deleted items by record key, so that sync does not bring them back. */
   deleted: Record<string, { kind: Kind; id: string; at: string }>
 }
@@ -37,10 +57,13 @@ function readDB(): DB {
       daily: Array.isArray(d.daily) ? d.daily : [],
       weekly: Array.isArray(d.weekly) ? d.weekly : [],
       expenses: Array.isArray(d.expenses) ? d.expenses : [],
+      rules: Array.isArray(d.rules) ? d.rules : [],
+      templates: Array.isArray(d.templates) ? d.templates : [],
+      marks: Array.isArray(d.marks) ? d.marks : [],
       deleted: d.deleted ?? {},
     }
   } catch {
-    return { daily: [], weekly: [], expenses: [], deleted: {} }
+    return { daily: [], weekly: [], expenses: [], rules: [], templates: [], marks: [], deleted: {} }
   }
 }
 
@@ -66,18 +89,41 @@ function removeItem(kind: Kind, id: string) {
   writeDB(db)
 }
 
+/** Puts a just-removed item back. It is stamped after its deletion record, so it also wins over a copy of that deletion that already synced. */
+function restoreItem(kind: Kind, item: Item) {
+  const db = readDB()
+  const items = db[kind] as Item[]
+  if (items.some((x) => x._id === item._id)) return
+  const key = recordKey(kind, item._id)
+  items.push({ ...item, updatedAt: stamp(db.deleted[key]?.at ?? item.updatedAt) })
+  delete db.deleted[key]
+  writeDB(db)
+}
+
 /** Raw copy of everything stored on this device (used by reminders). */
 export const snapshot = (): DB => readDB()
 
-function check(c: Collection, v: Partial<TargetInput>, period?: string) {
+function check(c: Collection, v: Partial<TargetInput> & FocusInput, period?: string) {
   if (v.title !== undefined && (!v.title.trim() || v.title.trim().length > 200)) throw new Error('Title must be 1–200 characters')
   if (v.description !== undefined && v.description.trim().length > 1000) throw new Error('Note is too long (max 1000 characters)')
   if (v.status !== undefined && !STATUSES.includes(v.status)) throw new Error('Invalid status')
+  if (v.tags !== undefined && (!Array.isArray(v.tags) || v.tags.length > MAX_TAGS)) throw new Error(`Use at most ${MAX_TAGS} tags`)
+  if (v.subtasks !== undefined && (!Array.isArray(v.subtasks) || v.subtasks.length > MAX_SUBTASKS)) throw new Error(`Use at most ${MAX_SUBTASKS} subtasks`)
+  if (v.durationMin != null && !(Number.isInteger(v.durationMin) && v.durationMin >= 1 && v.durationMin <= MAX_DURATION)) throw new Error(`Duration must be 1–${MAX_DURATION} minutes`)
   if (v.remindAt && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v.remindAt)) throw new Error('Invalid reminder time')
   if (period !== undefined) {
     if (!isValidISO(period)) throw new Error('Invalid date')
     if (c === 'weekly' && !isMonday(period)) throw new Error('A week must start on a Monday')
   }
+}
+
+/** A target's status follows its checklist: all done = completed, some done = in progress. */
+function statusFromSubtasks(prev: Status, subs: Subtask[]): Status {
+  if (!subs.length) return prev
+  const done = subs.filter((s) => s.done).length
+  if (done === subs.length) return 'completed'
+  if (done > 0) return 'in_progress'
+  return prev === 'completed' ? 'not_started' : prev
 }
 
 const field = (c: Collection) => (c === 'daily' ? 'date' : 'weekStartDate')
@@ -87,19 +133,29 @@ const periodOf = (c: Collection, t: DailyTarget | WeeklyTarget) =>
 function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
   const list = (db: DB) => db[c] as unknown as T[]
   return {
-    list: async (key: string): Promise<T[]> => list(readDB()).filter((t) => periodOf(c, t) === key),
+    list: async (key: string): Promise<T[]> => {
+      if (c === 'daily') prepareDay(key)
+      return list(readDB()).filter((t) => periodOf(c, t) === key).sort(byOrder)
+    },
 
     create: async (key: string, v: TargetInput): Promise<T> => {
       check(c, v, key)
+      const tags = cleanTags(v.tags)
+      const subtasks = cleanSubtasks(v.subtasks)
       const now = new Date().toISOString()
       const t = {
         _id: crypto.randomUUID(),
         title: v.title.trim(),
         description: (v.description ?? '').trim(),
-        status: v.status ?? 'not_started',
+        status: v.status ?? (subtasks.length ? statusFromSubtasks('not_started', subtasks) : 'not_started'),
+        ...(tags.length && { tags }),
+        ...(subtasks.length && { subtasks }),
+        ...(v.durationMin && { durationMin: v.durationMin }),
         createdAt: now,
         updatedAt: now,
-        ...(c === 'daily' ? { date: key, ...(v.remindAt && { remindAt: v.remindAt }) } : { weekStartDate: key, weekEndDate: weekEndOf(key) }),
+        ...(c === 'daily'
+          ? { date: key, ...(v.remindAt && { remindAt: v.remindAt }), ...(v.carry && { carry: true }), ...(v.goalId && { goalId: v.goalId }) }
+          : { weekStartDate: key, weekEndDate: weekEndOf(key) }),
       } as unknown as T
       const db = readDB()
       list(db).push(t)
@@ -115,11 +171,46 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
       if (v.title !== undefined) t.title = v.title.trim()
       if (v.description !== undefined) t.description = v.description.trim()
       if (v.status !== undefined) t.status = v.status
-      if (c === 'daily' && v.remindAt !== undefined) {
-        if (v.remindAt) (t as DailyTarget).remindAt = v.remindAt
-        else delete (t as DailyTarget).remindAt
+      if (v.addFocus !== undefined) {
+        if (!Number.isFinite(v.addFocus) || v.addFocus < 1 || v.addFocus > 600) throw new Error('Invalid focus time')
+        t.focusMin = Math.min(100_000, (t.focusMin ?? 0) + Math.round(v.addFocus))
       }
-      if (period) {
+      if (v.durationMin !== undefined) {
+        if (v.durationMin) t.durationMin = v.durationMin
+        else delete t.durationMin
+      }
+      if (v.order !== undefined) {
+        if (!Number.isFinite(v.order) || Math.abs(v.order) >= 1e15) throw new Error('Invalid position')
+        t.order = v.order
+      }
+      if (v.tags !== undefined) {
+        const tags = cleanTags(v.tags)
+        if (tags.length) t.tags = tags
+        else delete t.tags
+      }
+      if (v.subtasks !== undefined) {
+        const subtasks = cleanSubtasks(v.subtasks)
+        if (subtasks.length) t.subtasks = subtasks
+        else delete t.subtasks
+        if (v.status === undefined) t.status = statusFromSubtasks(t.status, subtasks)
+      }
+      if (c === 'daily') {
+        const d = t as DailyTarget
+        if (v.remindAt !== undefined) {
+          if (v.remindAt) d.remindAt = v.remindAt
+          else delete d.remindAt
+        }
+        if (v.carry !== undefined) {
+          if (v.carry) d.carry = true
+          else delete d.carry
+        }
+        if (v.goalId !== undefined) {
+          if (v.goalId) d.goalId = v.goalId
+          else delete d.goalId
+        }
+      }
+      if (period && period !== periodOf(c, t)) {
+        t.movedFrom = periodOf(c, t)
         ;(t as unknown as Record<string, string>)[field(c)] = period
         if (c === 'weekly') (t as WeeklyTarget).weekEndDate = weekEndOf(period)
       }
@@ -174,8 +265,10 @@ const newestFirst = (a: Expense, b: Expense) => b.date.localeCompare(a.date) || 
 
 const expenses = {
   /** Expenses dated from..to (inclusive), newest first. */
-  list: async (from: string, to: string): Promise<Expense[]> =>
-    readDB().expenses.filter((e) => e.date >= from && e.date <= to).sort(newestFirst),
+  list: async (from: string, to: string): Promise<Expense[]> => {
+    prepareDay(today()) // so today's recurring expenses exist
+    return readDB().expenses.filter((e) => e.date >= from && e.date <= to).sort(newestFirst)
+  },
 
   create: async (v: ExpenseInput): Promise<Expense> => {
     checkExpense(v)
@@ -214,8 +307,328 @@ const expenses = {
   all: async (): Promise<Expense[]> => readDB().expenses.sort(newestFirst),
 }
 
+// ---- Recurring items and carry-over ----
+
+/** Creates what the rules produce for from..to. Ids are `ruleId:date`, so a deleted or already-synced one is skipped. */
+function materialize(db: DB, from: string, to: string): boolean {
+  const have = { daily: new Set(db.daily.map((t) => t._id)), expenses: new Set(db.expenses.map((e) => e._id)) }
+  const skip = (kind: 'daily' | 'expenses', id: string) => have[kind].has(id) || !!db.deleted[recordKey(kind, id)]
+  let changed = false
+  for (const rule of db.rules) {
+    for (const item of instances(rule, from, to, skip)) {
+      if (rule.what === 'target') db.daily.push(item as DailyTarget)
+      else db.expenses.push(item as Expense)
+      changed = true
+    }
+  }
+  if (changed) db.daily.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  return changed
+}
+
+/** Open targets marked "carry over" move to today once their day has passed. */
+function rollOver(db: DB): boolean {
+  const day = today()
+  let changed = false
+  for (const t of db.daily) {
+    if (!t.carry || t.status === 'completed' || t.date >= day) continue
+    t.movedFrom = t.date
+    t.date = day
+    t.updatedAt = stamp(t.updatedAt)
+    changed = true
+  }
+  return changed
+}
+
+/** Brings today (and later days being looked at) up to date. Past days are never touched. */
+function prepareDay(date: string) {
+  if (date < today()) return
+  const db = readDB()
+  const moved = date === today() && rollOver(db)
+  const made = materialize(db, date, date)
+  if (moved || made) writeDB(db, { notify: false })
+}
+
+/** Called by the reminder loop so today's recurring targets exist even if no list is open. */
+export const ensureToday = () => prepareDay(today())
+
+export interface RuleInput {
+  what: Rule['what']
+  title: string
+  description?: string
+  tags?: string[]
+  remindAt?: string
+  /** Targets only. */
+  durationMin?: number
+  amount?: number
+  category?: Category
+  repeat: Repeat
+  startDate: string
+  endDate?: string
+}
+
+function ruleFrom(v: RuleInput, base: Pick<Rule, '_id' | 'createdAt' | 'updatedAt'>): Rule {
+  if (!v.title?.trim()) throw new Error(v.what === 'target' ? 'Give it a title' : 'Add a note, for example “Rent”')
+  if (v.what === 'expense' && !(v.amount && v.amount > 0)) throw new Error('Enter an amount greater than 0')
+  if (v.endDate && v.endDate < v.startDate) throw new Error('The end date is before the start')
+  if (v.durationMin != null && !cleanDuration(v.durationMin)) throw new Error(`Duration must be 1–${MAX_DURATION} minutes`)
+  const rule = cleanItem('rules', { ...v, ...base }) as Rule | null
+  if (!rule) throw new Error('That repeat is not valid')
+  return rule
+}
+
+const rules = {
+  list: async (): Promise<Rule[]> => [...readDB().rules].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+
+  create: async (v: RuleInput): Promise<Rule> => {
+    const now = new Date().toISOString()
+    const rule = ruleFrom(v, { _id: crypto.randomUUID(), createdAt: now, updatedAt: now })
+    const db = readDB()
+    db.rules.push(rule)
+    materialize(db, today(), today())
+    writeDB(db)
+    return rule
+  },
+
+  update: async (id: string, v: RuleInput): Promise<Rule> => {
+    const db = readDB()
+    const i = db.rules.findIndex((r) => r._id === id)
+    if (i < 0) throw new Error('Not found')
+    const prev = db.rules[i]
+    db.rules[i] = ruleFrom(v, { _id: id, createdAt: prev.createdAt, updatedAt: stamp(prev.updatedAt) })
+    materialize(db, today(), today())
+    writeDB(db)
+    return db.rules[i]
+  },
+
+  /** Stops future items. Ones already created stay. */
+  remove: async (id: string): Promise<void> => removeItem('rules', id),
+
+  /** Undo for `remove`. */
+  restore: async (rule: Rule): Promise<void> => restoreItem('rules', rule),
+}
+
+// ---- Templates ----
+
+const templates = {
+  list: async (): Promise<Template[]> => [...readDB().templates].sort((a, b) => a.name.localeCompare(b.name)),
+
+  /** Saves the targets of one day as a template. */
+  saveFrom: async (name: string, date: string): Promise<Template> => {
+    const db = readDB()
+    const items: TemplateItem[] = db.daily
+      .filter((t) => t.date === date)
+      .map((t) => ({ title: t.title, description: t.description, ...(t.tags && { tags: t.tags }), ...(t.remindAt && { remindAt: t.remindAt }), ...(t.durationMin && { durationMin: t.durationMin }) }))
+    if (!name.trim()) throw new Error('Give the template a name')
+    if (!items.length) throw new Error('This day has no targets to save')
+    const now = new Date().toISOString()
+    const t = cleanItem('templates', { _id: crypto.randomUUID(), name, items, createdAt: now, updatedAt: now }) as Template | null
+    if (!t) throw new Error('Could not save the template')
+    db.templates.push(t)
+    writeDB(db)
+    return t
+  },
+
+  /** Adds the template's targets to a day, skipping ones whose title is already there. Returns how many were added. */
+  apply: async (id: string, date: string): Promise<number> => {
+    check('daily', {}, date)
+    const db = readDB()
+    const tpl = db.templates.find((x) => x._id === id)
+    if (!tpl) throw new Error('Template not found')
+    const have = new Set(db.daily.filter((t) => t.date === date).map((t) => t.title.trim().toLowerCase()))
+    const now = new Date().toISOString()
+    let n = 0
+    for (const i of tpl.items) {
+      if (have.has(i.title.trim().toLowerCase())) continue
+      db.daily.push({ _id: crypto.randomUUID(), title: i.title, description: i.description, status: 'not_started', date, createdAt: now, updatedAt: now, ...(i.tags && { tags: i.tags }), ...(i.remindAt && { remindAt: i.remindAt }), ...(i.durationMin && { durationMin: i.durationMin }) })
+      n++
+    }
+    if (n) writeDB(db)
+    return n
+  },
+
+  remove: async (id: string): Promise<void> => removeItem('templates', id),
+
+  /** Undo for `remove`. */
+  restore: async (template: Template): Promise<void> => restoreItem('templates', template),
+}
+
+// ---- Marks: rest days, moods, weekly intentions ----
+
+const markId = (type: MarkType, key: string) => `${type}:${key}`
+
+function saveMark(db: DB, type: MarkType, key: string, extra: { value?: number; text?: string }): Mark {
+  const _id = markId(type, key)
+  const i = db.marks.findIndex((m) => m._id === _id)
+  const rk = recordKey('marks', _id)
+  const now = new Date().toISOString()
+  // A mark that was cleared earlier must beat its deletion record, or sync would remove it again.
+  const updatedAt = stamp(db.deleted[rk]?.at ?? db.marks[i]?.updatedAt)
+  delete db.deleted[rk]
+  const mark = cleanItem('marks', { _id, type, key, ...extra, createdAt: db.marks[i]?.createdAt ?? now, updatedAt }) as Mark | null
+  if (!mark) throw new Error('Invalid value')
+  if (i >= 0) db.marks[i] = mark
+  else db.marks.push(mark)
+  return mark
+}
+
+const marks = {
+  list: async (): Promise<Mark[]> => [...readDB().marks],
+
+  /** One rest day per Monday–Sunday week, today or earlier. It keeps a streak alive without counting toward it. */
+  setRest: async (date: string): Promise<Mark> => {
+    if (!isValidISO(date) || date > today()) throw new Error('A rest day has to be today or earlier')
+    const db = readDB()
+    const week = weekStartOf(date)
+    const other = db.marks.find((m) => m.type === 'rest' && m.key !== date && weekStartOf(m.key) === week)
+    if (other) throw new Error('You already have a rest day this week')
+    const m = saveMark(db, 'rest', date, {})
+    writeDB(db)
+    return m
+  },
+
+  /** 1 (rough) to 5 (great) for a day, today or earlier. */
+  setMood: async (date: string, value: number): Promise<Mark> => {
+    if (!isValidISO(date) || date > today()) throw new Error('Pick today or an earlier day')
+    const db = readDB()
+    const m = saveMark(db, 'mood', date, { value })
+    writeDB(db)
+    return m
+  },
+
+  /** A line for the week that starts on `weekStart`; empty text removes it. */
+  setIntention: async (weekStart: string, text: string): Promise<void> => {
+    if (!isValidISO(weekStart) || !isMonday(weekStart)) throw new Error('A week must start on a Monday')
+    if (text.trim().length > 280) throw new Error('Keep it under 280 characters')
+    if (!text.trim()) return removeItem('marks', markId('intention', weekStart))
+    const db = readDB()
+    saveMark(db, 'intention', weekStart, { text })
+    writeDB(db)
+  },
+
+  clear: async (type: MarkType, key: string): Promise<void> => removeItem('marks', markId(type, key)),
+}
+
+// ---- Search and goals ----
+
+export interface SearchResults {
+  daily: DailyTarget[]
+  weekly: WeeklyTarget[]
+  expenses: Expense[]
+}
+const LIMIT = 100
+
+/** Plain-text match over titles, notes, tags (#tag) and checklist items; newest first. */
+function search(query: string): SearchResults {
+  const q = query.trim().toLowerCase()
+  const none: SearchResults = { daily: [], weekly: [], expenses: [] }
+  if (!q) return none
+  const db = readDB()
+  const tag = q.startsWith('#') ? q.slice(1) : null
+  const hit = (t: DailyTarget | WeeklyTarget) =>
+    tag !== null
+      ? !!t.tags?.includes(tag)
+      : [t.title, t.description, ...(t.tags ?? []), ...(t.subtasks ?? []).map((s) => s.title)].some((x) => x.toLowerCase().includes(q))
+  return {
+    daily: db.daily.filter(hit).sort((a, b) => b.date.localeCompare(a.date)).slice(0, LIMIT),
+    weekly: db.weekly.filter(hit).sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate)).slice(0, LIMIT),
+    expenses:
+      tag !== null
+        ? []
+        : db.expenses
+            .filter((e) => [e.note, e.category, String(e.amount)].some((x) => x.toLowerCase().includes(q)))
+            .sort((a, b) => b.date.localeCompare(a.date))
+            .slice(0, LIMIT),
+  }
+}
+
+/** For each weekly target of the week, how many daily targets point at it and how many are done. */
+function goalProgress(weekStart: string): Record<string, { done: number; total: number }> {
+  const end = addDays(weekStart, 6)
+  const out: Record<string, { done: number; total: number }> = {}
+  for (const t of readDB().daily) {
+    if (!t.goalId || t.date < weekStart || t.date > end) continue
+    const g = (out[t.goalId] ??= { done: 0, total: 0 })
+    g.total++
+    if (t.status === 'completed') g.done++
+  }
+  return out
+}
+
+// ---- Developer tools (only reachable from the hidden panel) ----
+
+const SEEDED_MARKS = 'tt-seeded-marks'
+
+const dev = {
+  /** Size and counts of what is stored on this device. */
+  stats: () => {
+    const raw = localStorage.getItem(KEY) ?? ''
+    const db = readDB()
+    const seeded = KINDS.reduce((n, k) => n + (db[k] as Item[]).filter((x) => x._id.startsWith(SEED_PREFIX)).length, 0)
+    return {
+      bytes: raw.length * 2, // localStorage stores UTF-16
+      counts: Object.fromEntries(KINDS.map((k) => [k, (db[k] as Item[]).length])) as Record<Kind, number>,
+      deleted: Object.keys(db.deleted).length,
+      seeded: seeded + (JSON.parse(localStorage.getItem(SEEDED_MARKS) ?? '[]') as string[]).length,
+    }
+  },
+
+  /** Adds made-up data. Existing items (same id, or a mood/rest you already set) are left alone. */
+  seed: (s: SeedData): number => {
+    const db = readDB()
+    let added = 0
+    const mine = JSON.parse(localStorage.getItem(SEEDED_MARKS) ?? '[]') as string[]
+    for (const kind of ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as const) {
+      const have = new Set((db[kind] as Item[]).map((x) => x._id))
+      for (const item of s[kind] as Item[]) {
+        if (have.has(item._id) || db.deleted[recordKey(kind, item._id)]) continue
+        ;(db[kind] as Item[]).push(item)
+        if (kind === 'marks') mine.push(item._id)
+        added++
+      }
+    }
+    db.daily.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    db.weekly.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    localStorage.setItem(SEEDED_MARKS, JSON.stringify(mine))
+    writeDB(db)
+    return added
+  },
+
+  /** Removes everything the seed added (and recurring items made by the seed's rules). */
+  unseed: (): number => {
+    const db = readDB()
+    const marks = new Set(JSON.parse(localStorage.getItem(SEEDED_MARKS) ?? '[]') as string[])
+    let removed = 0
+    for (const kind of KINDS) {
+      const ours = (x: Item) => x._id.startsWith(SEED_PREFIX) || (kind === 'marks' && marks.has(x._id))
+      const items = db[kind] as Item[]
+      for (const x of items.filter(ours)) {
+        // A deletion record, so a copy that already reached the server cannot come back.
+        db.deleted[recordKey(kind, x._id)] = { kind, id: x._id, at: stamp(x.updatedAt) }
+        removed++
+      }
+      db[kind] = items.filter((x) => !ours(x)) as never
+    }
+    localStorage.removeItem(SEEDED_MARKS)
+    writeDB(db)
+    return removed
+  },
+
+  /** Erases everything on this device (not on the server). */
+  wipe: () => {
+    localStorage.removeItem(KEY)
+    localStorage.removeItem(SEEDED_MARKS)
+    window.dispatchEvent(new Event(CHANGED_EVENT))
+  },
+}
+
 export const api = {
+  dev,
   expenses,
+  rules,
+  templates,
+  marks,
+  search: async (q: string) => search(q),
+  goalProgress: async (weekStart: string) => goalProgress(weekStart),
   daily: collection<DailyTarget>('daily'),
   weekly: collection<WeeklyTarget>('weekly'),
   history: {
@@ -231,16 +644,19 @@ export interface BackupInfo {
   daily: number
   weekly: number
   expenses: number
+  rules: number
+  templates: number
+  marks: number
 }
 
 export function exportData(): { json: string; counts: BackupInfo } {
-  const { daily, weekly, expenses } = readDB()
-  const db = { daily, weekly, expenses }
-  const json = JSON.stringify({ app: 'target-tracker', version: 1, exportedAt: new Date().toISOString(), ...db }, null, 2)
+  const { daily, weekly, expenses, rules, templates, marks } = readDB()
+  const db = { daily, weekly, expenses, rules, templates, marks }
+  const json = JSON.stringify({ app: 'target-tracker', version: 2, exportedAt: new Date().toISOString(), ...db }, null, 2)
   try {
     localStorage.setItem(BACKUP_KEY, String(Date.now()))
   } catch {}
-  return { json, counts: { daily: db.daily.length, weekly: db.weekly.length, expenses: db.expenses.length } }
+  return { json, counts: { daily: db.daily.length, weekly: db.weekly.length, expenses: db.expenses.length, rules: db.rules.length, templates: db.templates.length, marks: db.marks.length } }
 }
 
 export const lastBackup = (): number | null => {
@@ -250,12 +666,12 @@ export const lastBackup = (): number | null => {
 
 export const hasData = () => {
   const db = readDB()
-  return db.daily.length + db.weekly.length + db.expenses.length > 0
+  return db.daily.length + db.weekly.length + db.expenses.length + db.rules.length + db.templates.length + db.marks.length > 0
 }
 
 /** Merges a backup file into the data on this device (same id = backup wins). */
 export function importData(text: string): BackupInfo {
-  let parsed: { daily?: unknown; weekly?: unknown; expenses?: unknown }
+  let parsed: { daily?: unknown; weekly?: unknown; expenses?: unknown; rules?: unknown; templates?: unknown; marks?: unknown }
   try {
     parsed = JSON.parse(text)
   } catch {
@@ -268,6 +684,9 @@ export function importData(text: string): BackupInfo {
     daily: read<DailyTarget>('daily', parsed.daily),
     weekly: read<WeeklyTarget>('weekly', parsed.weekly),
     expenses: read<Expense>('expenses', parsed.expenses),
+    rules: read<Rule>('rules', parsed.rules),
+    templates: read<Template>('templates', parsed.templates),
+    marks: read<Mark>('marks', parsed.marks),
   }
 
   const db = readDB()
@@ -284,8 +703,11 @@ export function importData(text: string): BackupInfo {
   const daily = merge('daily', db.daily, good.daily)
   const weekly = merge('weekly', db.weekly, good.weekly)
   const spend = merge('expenses', db.expenses, good.expenses)
-  writeDB({ daily, weekly, expenses: spend, deleted: db.deleted })
-  return { daily: good.daily.length, weekly: good.weekly.length, expenses: good.expenses.length }
+  const rulesAll = merge('rules', db.rules, good.rules)
+  const templatesAll = merge('templates', db.templates, good.templates)
+  const marksAll = merge('marks', db.marks, good.marks)
+  writeDB({ daily, weekly, expenses: spend, rules: rulesAll, templates: templatesAll, marks: marksAll, deleted: db.deleted })
+  return { daily: good.daily.length, weekly: good.weekly.length, expenses: good.expenses.length, rules: good.rules.length, templates: good.templates.length, marks: good.marks.length }
 }
 
 // ---- Sync ----
