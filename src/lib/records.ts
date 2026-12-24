@@ -1,12 +1,12 @@
 // Record shapes shared by the device and the server. Both treat incoming data (backup files, sync
 // requests, sync responses) as untrusted and pass it through here.
-import type { Category, DailyTarget, Expense, Status, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Expense, Mark, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, parseISO } from './dates'
 
-export const KINDS = ['daily', 'weekly', 'expenses'] as const
+export const KINDS = ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as const
 export type Kind = (typeof KINDS)[number]
-export type Item = DailyTarget | WeeklyTarget | Expense
+export type Item = DailyTarget | WeeklyTarget | Expense | Rule | Template | Mark
 
 /** One synced change; `data: null` means the item was deleted at `updatedAt`. */
 export interface SyncRecord {
@@ -32,26 +32,142 @@ const timestamp = (x: unknown) => {
 }
 const date = (x: unknown) => (typeof x === 'string' && isValidISO(x) ? x : null)
 
+const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
+const FREQS: RepeatFreq[] = ['daily', 'weekdays', 'weekly', 'monthly']
+/** A planned duration is capped at one day. */
+export const MAX_DURATION = 1440
+/** A whole number of minutes in range, or undefined. */
+export const cleanDuration = (x: unknown): number | undefined =>
+  typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= MAX_DURATION ? x : undefined
+
+export const MAX_TAGS = 8
+export const MAX_SUBTASKS = 30
+
+/** Lower-case, no "#", unique, short. */
+export function cleanTags(x: unknown): string[] {
+  if (!Array.isArray(x)) return []
+  const tags = x.filter((t): t is string => typeof t === 'string').map((t) => t.trim().replace(/^#+/, '').toLowerCase().slice(0, 24)).filter(Boolean)
+  return [...new Set(tags)].slice(0, MAX_TAGS)
+}
+
+export function cleanSubtasks(x: unknown): Subtask[] {
+  if (!Array.isArray(x)) return []
+  const out: Subtask[] = []
+  for (const s of x) {
+    if (!isObject(s) || !isId(s.id) || typeof s.title !== 'string' || !s.title.trim()) continue
+    out.push({ id: s.id, title: s.title.trim().slice(0, 200), done: s.done === true })
+  }
+  return out.slice(0, MAX_SUBTASKS)
+}
+
+function cleanTemplateItems(x: unknown): TemplateItem[] {
+  if (!Array.isArray(x)) return []
+  const out: TemplateItem[] = []
+  for (const i of x) {
+    if (!isObject(i) || typeof i.title !== 'string' || !i.title.trim()) continue
+    const tags = cleanTags(i.tags)
+    const remindAt = typeof i.remindAt === 'string' && TIME.test(i.remindAt) ? i.remindAt : undefined
+    const durationMin = cleanDuration(i.durationMin)
+    out.push({ title: i.title.trim().slice(0, 200), description: text(i.description, 1000), ...(tags.length && { tags }), ...(remindAt && { remindAt }), ...(durationMin && { durationMin }) })
+  }
+  return out.slice(0, 50)
+}
+
 /** A copy holding only the known fields, or null if the item is unusable. */
 export function cleanItem(kind: Kind, x: unknown): Item | null {
   if (!isObject(x) || !isId(x._id)) return null
   const createdAt = timestamp(x.createdAt) ?? new Date(0).toISOString()
   const base = { _id: x._id, createdAt, updatedAt: timestamp(x.updatedAt) ?? createdAt }
 
+  if (kind === 'marks') {
+    const key = date(x.key)
+    if (!key || (x.type !== 'rest' && x.type !== 'mood' && x.type !== 'intention') || x._id !== `${x.type}:${key}`) return null
+    const mark: Mark = { ...base, type: x.type, key }
+    if (x.type === 'mood') {
+      if (typeof x.value !== 'number' || !Number.isInteger(x.value) || x.value < 1 || x.value > 5) return null
+      mark.value = x.value
+    }
+    if (x.type === 'intention') {
+      const t = text(x.text, 280).trim()
+      if (!t || !isMonday(key)) return null
+      mark.text = t
+    }
+    return mark
+  }
+
+  if (kind === 'templates') {
+    const name = text(x.name, 80).trim()
+    const items = cleanTemplateItems(x.items)
+    return name && items.length ? ({ ...base, name, items } satisfies Template) : null
+  }
+
+  if (kind === 'rules') {
+    const start = date(x.startDate)
+    const freq = isObject(x.repeat) ? FREQS.find((f) => f === (x.repeat as Record<string, unknown>).freq) : undefined
+    const title = text(x.title, 200).trim()
+    if (!start || !freq || !title || (x.what !== 'target' && x.what !== 'expense')) return null
+    const rawDay = isObject(x.repeat) ? (x.repeat as Record<string, unknown>).day : undefined
+    const day = typeof rawDay === 'number' && Number.isInteger(rawDay) ? rawDay : undefined
+    if (freq === 'weekly' && !(day !== undefined && day >= 0 && day <= 6)) return null
+    if (freq === 'monthly' && !(day !== undefined && day >= 1 && day <= 31)) return null
+    const end = date(x.endDate) ?? undefined
+    const rule: Rule = {
+      ...base,
+      what: x.what,
+      title,
+      description: text(x.description, 1000),
+      repeat: { freq, ...((freq === 'weekly' || freq === 'monthly') && { day }) },
+      startDate: start,
+      ...(end && end >= start && { endDate: end }),
+    }
+    const tags = cleanTags(x.tags)
+    if (tags.length) rule.tags = tags
+    if (x.what === 'target') {
+      if (typeof x.remindAt === 'string' && TIME.test(x.remindAt)) rule.remindAt = x.remindAt
+      const durationMin = cleanDuration(x.durationMin)
+      if (durationMin) rule.durationMin = durationMin
+    } else {
+      if (typeof x.amount !== 'number' || !Number.isFinite(x.amount) || x.amount <= 0 || x.amount > 1e9) return null
+      rule.amount = round2(x.amount)
+      rule.category = CATEGORY_IDS.includes(x.category as string) ? (x.category as Category) : 'other'
+    }
+    return rule
+  }
+
   if (kind === 'expenses') {
     const day = date(x.date)
     if (!day || typeof x.amount !== 'number' || !Number.isFinite(x.amount) || x.amount <= 0 || x.amount > 1e9) return null
     const category = CATEGORY_IDS.includes(x.category as string) ? (x.category as Category) : 'other'
-    return { ...base, amount: round2(x.amount), category, note: text(x.note, 200), date: day }
+    const ruleId = isId(x.ruleId) ? x.ruleId : undefined
+    return { ...base, amount: round2(x.amount), category, note: text(x.note, 200), date: day, ...(ruleId && { ruleId }) }
   }
 
   if (typeof x.title !== 'string' || !x.title.trim() || !STATUSES.includes(x.status as Status)) return null
-  const target = { ...base, title: x.title.slice(0, 200), description: text(x.description, 1000), status: x.status as Status }
+  const tags = cleanTags(x.tags)
+  const subtasks = cleanSubtasks(x.subtasks)
+  const movedFrom = date(x.movedFrom)
+  const focusMin = typeof x.focusMin === 'number' && Number.isInteger(x.focusMin) && x.focusMin > 0 ? Math.min(x.focusMin, 100_000) : undefined
+  const durationMin = cleanDuration(x.durationMin)
+  const order = typeof x.order === 'number' && Number.isFinite(x.order) && Math.abs(x.order) < 1e15 ? x.order : undefined
+  const target = {
+    ...base,
+    title: x.title.slice(0, 200),
+    description: text(x.description, 1000),
+    status: x.status as Status,
+    ...(tags.length && { tags }),
+    ...(subtasks.length && { subtasks }),
+    ...(movedFrom && { movedFrom }),
+    ...(focusMin && { focusMin }),
+    ...(order !== undefined && { order }),
+    ...(durationMin && { durationMin }),
+  }
   if (kind === 'daily') {
     const day = date(x.date)
     if (!day) return null
-    const remindAt = typeof x.remindAt === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(x.remindAt) ? x.remindAt : undefined
-    return { ...target, date: day, ...(remindAt && { remindAt }) }
+    const remindAt = typeof x.remindAt === 'string' && TIME.test(x.remindAt) ? x.remindAt : undefined
+    const goalId = isId(x.goalId) ? x.goalId : undefined
+    const ruleId = isId(x.ruleId) ? x.ruleId : undefined
+    return { ...target, date: day, ...(remindAt && { remindAt }), ...(x.carry === true && { carry: true }), ...(goalId && { goalId }), ...(ruleId && { ruleId }) }
   }
   const start = date(x.weekStartDate)
   if (!start || !isMonday(start)) return null
