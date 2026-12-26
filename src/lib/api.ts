@@ -1,9 +1,9 @@
 // On-device data layer. Everything is read from and written to this browser's localStorage, so the
 // app works offline. When sync is set up (see sync.ts), changes are also copied to the server.
-import type { Category, DailyTarget, Expense, Mark, MarkType, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Expense, Link, Mark, MarkType, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, today, weekEndOf, weekStartOf } from './dates'
-import { cleanDuration, cleanItem, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { cleanDuration, cleanItem, cleanLinks, cleanUrl, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_LINKS, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
 import { byOrder } from './order'
 import { instances } from './recurrence'
 import { SEED_PREFIX, type SeedData } from './seed'
@@ -16,6 +16,8 @@ export interface TargetInput {
   remindAt?: string | null
   tags?: string[]
   subtasks?: Subtask[]
+  /** Reference links; addresses that are not http(s) are rejected. */
+  links?: Link[]
   /** Daily only: move to today if still open after its day. */
   carry?: boolean
   /** Daily only: the weekly target this contributes to; null clears it. */
@@ -110,6 +112,11 @@ function check(c: Collection, v: Partial<TargetInput> & FocusInput, period?: str
   if (v.tags !== undefined && (!Array.isArray(v.tags) || v.tags.length > MAX_TAGS)) throw new Error(`Use at most ${MAX_TAGS} tags`)
   if (v.subtasks !== undefined && (!Array.isArray(v.subtasks) || v.subtasks.length > MAX_SUBTASKS)) throw new Error(`Use at most ${MAX_SUBTASKS} subtasks`)
   if (v.durationMin != null && !(Number.isInteger(v.durationMin) && v.durationMin >= 1 && v.durationMin <= MAX_DURATION)) throw new Error(`Duration must be 1–${MAX_DURATION} minutes`)
+  if (v.links !== undefined) {
+    if (!Array.isArray(v.links) || v.links.length > MAX_LINKS) throw new Error(`Use at most ${MAX_LINKS} links`)
+    // A link that does not survive cleaning is a mistake worth telling the user about, not dropping silently.
+    if (v.links.some((l) => !cleanUrl(l?.url))) throw new Error('Links must be web addresses starting with http:// or https://')
+  }
   if (v.remindAt && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v.remindAt)) throw new Error('Invalid reminder time')
   if (period !== undefined) {
     if (!isValidISO(period)) throw new Error('Invalid date')
@@ -142,6 +149,7 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
       check(c, v, key)
       const tags = cleanTags(v.tags)
       const subtasks = cleanSubtasks(v.subtasks)
+      const links = cleanLinks(v.links)
       const now = new Date().toISOString()
       const t = {
         _id: crypto.randomUUID(),
@@ -150,7 +158,9 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         status: v.status ?? (subtasks.length ? statusFromSubtasks('not_started', subtasks) : 'not_started'),
         ...(tags.length && { tags }),
         ...(subtasks.length && { subtasks }),
+        ...(links.length && { links }),
         ...(v.durationMin && { durationMin: v.durationMin }),
+        ...(v.order !== undefined && { order: v.order }),
         createdAt: now,
         updatedAt: now,
         ...(c === 'daily'
@@ -187,6 +197,11 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         const tags = cleanTags(v.tags)
         if (tags.length) t.tags = tags
         else delete t.tags
+      }
+      if (v.links !== undefined) {
+        const links = cleanLinks(v.links)
+        if (links.length) t.links = links
+        else delete t.links
       }
       if (v.subtasks !== undefined) {
         const subtasks = cleanSubtasks(v.subtasks)
@@ -527,7 +542,7 @@ function search(query: string): SearchResults {
   const hit = (t: DailyTarget | WeeklyTarget) =>
     tag !== null
       ? !!t.tags?.includes(tag)
-      : [t.title, t.description, ...(t.tags ?? []), ...(t.subtasks ?? []).map((s) => s.title)].some((x) => x.toLowerCase().includes(q))
+      : [t.title, t.description, ...(t.tags ?? []), ...(t.subtasks ?? []).map((s) => s.title), ...(t.links ?? []).flatMap((l) => [l.url, l.title ?? ''])].some((x) => x.toLowerCase().includes(q))
   return {
     daily: db.daily.filter(hit).sort((a, b) => b.date.localeCompare(a.date)).slice(0, LIMIT),
     weekly: db.weekly.filter(hit).sort((a, b) => b.weekStartDate.localeCompare(a.weekStartDate)).slice(0, LIMIT),
@@ -621,6 +636,26 @@ const dev = {
   },
 }
 
+/**
+ * Adds a parsed plan's targets to a week, in file order. A title already in that week (any status)
+ * is skipped, so importing the same file twice does not duplicate anything.
+ */
+async function importPlan(week: string, targets: TargetInput[]): Promise<{ added: number; skipped: number }> {
+  const key = (title: string) => title.trim().toLowerCase()
+  const seen = new Set(readDB().weekly.filter((t) => t.weekStartDate === week).map((t) => key(t.title)))
+  const base = Date.now()
+  let added = 0
+  for (const t of targets) {
+    if (seen.has(key(t.title))) continue
+    await weeklyApi.create(week, { ...t, order: base + added })
+    seen.add(key(t.title))
+    added++
+  }
+  return { added, skipped: targets.length - added }
+}
+
+const weeklyApi = collection<WeeklyTarget>('weekly')
+
 export const api = {
   dev,
   expenses,
@@ -630,7 +665,8 @@ export const api = {
   search: async (q: string) => search(q),
   goalProgress: async (weekStart: string) => goalProgress(weekStart),
   daily: collection<DailyTarget>('daily'),
-  weekly: collection<WeeklyTarget>('weekly'),
+  weekly: weeklyApi,
+  importPlan,
   history: {
     daily: async (from?: string, to?: string) =>
       summarize('daily', (k) => (!from || k >= from) && (!to || k <= to)),
