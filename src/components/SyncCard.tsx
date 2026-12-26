@@ -24,7 +24,7 @@ export function SyncCard() {
       {s.connected ? (
         <>
           <p className="mt-2 text-xs text-muted" role="status">
-            {s.busy ? 'Syncing…' : `Last synced: ${s.last ? new Date(s.last).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`}
+            {s.busy ? 'Syncing…' : `Last synced: ${s.last ? new Date(s.last).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'never'}`}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button onClick={() => syncNow()} disabled={s.busy} className="rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-fg hover:opacity-90 disabled:opacity-40">
