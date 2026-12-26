@@ -5,9 +5,9 @@ import { api } from '@/lib/api'
 import { formatRange, formatShort, parseISO, weekEndOf, weekNumber, weekStartOf } from '@/lib/dates'
 import { askPermission } from '@/lib/reminders'
 import { useFocusTrap } from '@/lib/useFocusTrap'
-import { MAX_DURATION, MAX_SUBTASKS, cleanTags } from '@/lib/records'
+import { MAX_DURATION, MAX_LINKS, MAX_SUBTASKS, cleanTags, cleanUrl } from '@/lib/records'
 import { weekdayName } from '@/lib/recurrence'
-import type { RepeatFreq, Status, Subtask, Target, WeeklyTarget } from '@/types'
+import type { Link, RepeatFreq, Status, Subtask, Target, WeeklyTarget } from '@/types'
 import { StatusControl } from './StatusControl'
 
 export interface FormValues {
@@ -22,6 +22,7 @@ export interface FormValues {
   durationMin: number | null
   tags: string[]
   subtasks: Subtask[]
+  links: Link[]
   /** Daily only. */
   carry?: boolean
   /** Daily only: weekly target id, or empty for none. */
@@ -55,6 +56,9 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
   const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(', '))
   const [subtasks, setSubtasks] = useState<Subtask[]>(initial?.subtasks ?? [])
   const [newSub, setNewSub] = useState('')
+  const [links, setLinks] = useState<Link[]>(initial?.links ?? [])
+  const [newUrl, setNewUrl] = useState('')
+  const [newLinkTitle, setNewLinkTitle] = useState('')
   const [carry, setCarry] = useState(initial?.carry ?? false)
   const [goalId, setGoalId] = useState(initial?.goalId ?? '')
   const [repeat, setRepeat] = useState<RepeatFreq | ''>('')
@@ -63,7 +67,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
   const [error, setError] = useState<string | null>(null)
   // The optional fields stay folded away unless editing a target that already uses one of them.
   const [more, setMore] = useState(
-    Boolean(initial && (initial.description || initial.tags?.length || initial.subtasks?.length || initial.carry || initial.goalId)),
+    Boolean(initial && (initial.description || initial.tags?.length || initial.subtasks?.length || initial.links?.length || initial.carry || initial.goalId)),
   )
   const titleRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLFormElement>(null)
@@ -96,6 +100,30 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
     setNewSub('')
   }
 
+  // Returns the links including a half-typed one, or null (with the error shown) when its address is bad.
+  const withPendingLink = (): Link[] | null => {
+    const raw = newUrl.trim()
+    if (!raw) return links
+    const url = cleanUrl(raw)
+    if (!url) {
+      setError('That link is not a web address. Use something like https://example.com')
+      return null
+    }
+    if (links.some((l) => l.url === url)) return links
+    const title = newLinkTitle.trim()
+    return [...links, { url, ...(title && { title }) }]
+  }
+
+  const addLink = () => {
+    setError(null)
+    const next = withPendingLink()
+    if (!next) return
+    if (next.length > MAX_LINKS) return setError(`Use at most ${MAX_LINKS} links`)
+    setLinks(next)
+    setNewUrl('')
+    setNewLinkTitle('')
+  }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (!title.trim()) return setError('Give the target a title')
@@ -107,6 +135,8 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
     // A half-typed checklist item still counts when Save is pressed.
     const pending = newSub.trim()
     const subs = pending ? [...subtasks, { id: crypto.randomUUID(), title: pending, done: false }] : subtasks
+    const allLinks = withPendingLink()
+    if (!allLinks) return
     setSaving(true)
     setError(null)
     // Ask for notification permission while we still have the tap that submitted the form.
@@ -120,6 +150,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
         durationMin: duration,
         tags: cleanTags(tagsText.split(/[\s,]+/)),
         subtasks: subs,
+        links: allLinks,
         ...(noun === 'day' && { remindAt, carry, goalId, ...(repeat && !initial && { repeat }) }),
       })
       onClose()
@@ -222,7 +253,7 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
         >
           More options
           <span className="text-xs font-normal text-muted">
-            {more ? 'Hide' : 'Note, tags, subtasks' + (noun === 'day' ? ', repeat' : '')}
+            {more ? 'Hide' : 'Note, tags, subtasks, links' + (noun === 'day' ? ', repeat' : '')}
           </span>
         </button>
 
@@ -273,6 +304,60 @@ export function TargetForm({ noun, periodKey, initial, initialTitle, onSubmit, o
             <button type="button" onClick={addSub} disabled={!newSub.trim()} className="rounded-xl border border-line px-4 text-sm font-normal hover:bg-line/50 disabled:opacity-40">
               Add
             </button>
+          </div>
+        </div>
+
+        <div className="mb-5 text-sm font-medium">
+          Links <span className="font-normal text-muted">(optional references, like papers or articles)</span>
+          <ul className="mt-1 space-y-1.5">
+            {links.map((l) => (
+              <li key={l.url} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 font-normal wrap-anywhere">
+                  {l.title && <span className="block font-medium">{l.title}</span>}
+                  <span className="block text-xs text-muted">{l.url}</span>
+                </span>
+                <button type="button" aria-label={`Remove link ${l.title ?? l.url}`} onClick={() => setLinks(links.filter((x) => x.url !== l.url))} className="rounded-lg px-2 py-1 text-muted hover:bg-line/50">
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 space-y-2">
+            <input
+              value={newUrl}
+              type="url"
+              inputMode="url"
+              maxLength={2000}
+              placeholder="https://example.com/paper"
+              aria-label="Link address"
+              onChange={(e) => setNewUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  addLink()
+                }
+              }}
+              className={`${field} mt-0`}
+            />
+            <div className="flex gap-2">
+              <input
+                value={newLinkTitle}
+                maxLength={100}
+                placeholder="Label (optional)"
+                aria-label="Link label"
+                onChange={(e) => setNewLinkTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addLink()
+                  }
+                }}
+                className={`${field} mt-0 flex-1`}
+              />
+              <button type="button" onClick={addLink} disabled={!newUrl.trim()} className="rounded-xl border border-line px-4 text-sm font-normal hover:bg-line/50 disabled:opacity-40">
+                Add
+              </button>
+            </div>
           </div>
         </div>
 
