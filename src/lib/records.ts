@@ -1,6 +1,6 @@
 // Record shapes shared by the device and the server. Both treat incoming data (backup files, sync
 // requests, sync responses) as untrusted and pass it through here.
-import type { Category, DailyTarget, Expense, Mark, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Expense, Link, Mark, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, parseISO } from './dates'
 
@@ -41,6 +41,34 @@ export const cleanDuration = (x: unknown): number | undefined =>
   typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= MAX_DURATION ? x : undefined
 
 export const MAX_TAGS = 8
+export const MAX_LINKS = 10
+
+/** A normalised http(s) address, or undefined. Other schemes (javascript:, data:…) are refused. */
+export function cleanUrl(x: unknown): string | undefined {
+  if (typeof x !== 'string' || x.length > 2000) return undefined
+  const raw = x.trim()
+  // A bare "example.com/paper" is common when pasting; treat it as https.
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`
+  try {
+    const u = new URL(withScheme)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.hostname.includes('.') ? u.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Valid, unique-by-address links, at most MAX_LINKS. */
+export function cleanLinks(x: unknown): Link[] {
+  if (!Array.isArray(x)) return []
+  const out: Link[] = []
+  for (const l of x) {
+    const url = cleanUrl(typeof l === 'string' ? l : isObject(l) ? l.url : undefined)
+    if (!url || out.some((o) => o.url === url)) continue
+    const title = isObject(l) && typeof l.title === 'string' ? l.title.trim().slice(0, 100) : ''
+    out.push({ url, ...(title && { title }) })
+  }
+  return out.slice(0, MAX_LINKS)
+}
 export const MAX_SUBTASKS = 30
 
 /** Lower-case, no "#", unique, short. */
@@ -145,6 +173,7 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
   if (typeof x.title !== 'string' || !x.title.trim() || !STATUSES.includes(x.status as Status)) return null
   const tags = cleanTags(x.tags)
   const subtasks = cleanSubtasks(x.subtasks)
+  const links = cleanLinks(x.links)
   const movedFrom = date(x.movedFrom)
   const focusMin = typeof x.focusMin === 'number' && Number.isInteger(x.focusMin) && x.focusMin > 0 ? Math.min(x.focusMin, 100_000) : undefined
   const durationMin = cleanDuration(x.durationMin)
@@ -156,6 +185,7 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
     status: x.status as Status,
     ...(tags.length && { tags }),
     ...(subtasks.length && { subtasks }),
+    ...(links.length && { links }),
     ...(movedFrom && { movedFrom }),
     ...(focusMin && { focusMin }),
     ...(order !== undefined && { order }),

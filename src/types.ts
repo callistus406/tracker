@@ -6,6 +6,13 @@ export interface Subtask {
   done: boolean
 }
 
+/** A reference for a target, e.g. a paper or article. Only http(s) addresses are kept. */
+export interface Link {
+  url: string
+  /** Optional label; the site name is shown when it is missing. */
+  title?: string
+}
+
 export interface Target {
   _id: string
   title: string
@@ -14,6 +21,7 @@ export interface Target {
   /** Lower-case labels without "#". */
   tags?: string[]
   subtasks?: Subtask[]
+  links?: Link[]
   /** The day/week it was moved from, shown as a hint on the item. */
   movedFrom?: string
   /** Minutes spent in focus sessions on it. */
