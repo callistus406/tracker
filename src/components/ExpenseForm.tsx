@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { ExpenseInput } from '@/lib/api'
+import { useFocusTrap } from '@/lib/useFocusTrap'
 import { CATEGORIES, type Expense } from '@/types'
 
 const field =
@@ -44,6 +45,8 @@ export function ExpenseForm({ expense, onSubmit, onDelete, onClose }: Props) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const ref = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLFormElement>(null)
+  useFocusTrap(dialogRef)
 
   useEffect(() => {
     ref.current?.focus()
@@ -74,6 +77,7 @@ export function ExpenseForm({ expense, onSubmit, onDelete, onClose }: Props) {
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <form
+        ref={dialogRef}
         onSubmit={submit}
         role="dialog"
         aria-modal="true"
