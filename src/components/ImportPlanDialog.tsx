@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { formatRange, weekEndOf } from '@/lib/dates'
-import { parsePlan } from '@/lib/planImport'
+import { parsePlan, planTargetCount } from '@/lib/planImport'
 import { useFocusTrap } from '@/lib/useFocusTrap'
 import { useToast } from './Toast'
 
@@ -60,7 +60,13 @@ export function ImportPlanDialog({ week, onClose, onImported }: { week: string; 
     setBusy(true)
     setError(null)
     try {
-      const { added, skipped } = await api.importPlan(plan.ok.week, plan.ok.targets)
+      let added = 0
+      let skipped = 0
+      for (const w of plan.ok.weeks) {
+        const r = await api.importPlan(w.week, w.targets)
+        added += r.added
+        skipped += r.skipped
+      }
       toast(
         added
           ? `Added ${added} ${added === 1 ? 'target' : 'targets'}${skipped ? `, skipped ${skipped} already in that week` : ''}`
@@ -75,6 +81,7 @@ export function ImportPlanDialog({ week, onClose, onImported }: { week: string; 
   }
 
   const ok = plan?.ok
+  const count = ok ? planTargetCount(ok) : 0
   return (
     <div className="fixed inset-0 z-30 flex items-end justify-center bg-black/50 sm:items-center sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Import a weekly plan" className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-surface p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl sm:rounded-3xl">
@@ -86,7 +93,8 @@ export function ImportPlanDialog({ week, onClose, onImported }: { week: string; 
         <details className="mb-3 rounded-xl border border-line px-3 py-2 text-sm">
           <summary className="cursor-pointer py-1 font-medium">Format</summary>
           <p className="mt-2 text-muted">
-            <code>week</code> is optional (any date in the week; default: the week you are viewing). Each target needs a{' '}
+            <code>week</code> is optional (any date in the week; default: the week you are viewing). For several weeks, use{' '}
+            <code>{'{ "weeks": [{ "week", "targets" }] }'}</code>. Each target needs a{' '}
             <code>title</code>. Optional: <code>description</code>, <code>tags</code>, <code>durationMin</code> (1–1440),{' '}
             <code>status</code> (not_started, in_progress, completed), <code>subtasks</code> and <code>links</code> (addresses, or <code>{'{ url, title }'}</code>). A target can be just a title.
           </p>
@@ -120,13 +128,19 @@ export function ImportPlanDialog({ week, onClose, onImported }: { week: string; 
           {ok && (
             <div className="rounded-xl bg-accent-soft p-3">
               <p className="font-medium">
-                {ok.targets.length} {ok.targets.length === 1 ? 'target' : 'targets'} for {formatRange(ok.week, weekEndOf(ok.week))}
+                {count} {count === 1 ? 'target' : 'targets'}
+                {ok.weeks.length === 1 ? ` for ${formatRange(ok.weeks[0].week, weekEndOf(ok.weeks[0].week))}` : ` across ${ok.weeks.length} weeks`}
               </p>
               <ul className="mt-1 list-inside list-disc text-muted">
-                {ok.targets.slice(0, 5).map((t, i) => (
-                  <li key={i}>{t.title}</li>
-                ))}
-                {ok.targets.length > 5 && <li>and {ok.targets.length - 5} more</li>}
+                {ok.weeks.length === 1
+                  ? ok.weeks[0].targets.slice(0, 5).map((t, i) => <li key={i}>{t.title}</li>)
+                  : ok.weeks.slice(0, 6).map((w) => (
+                      <li key={w.week}>
+                        {formatRange(w.week, weekEndOf(w.week))}: {w.targets.length}
+                      </li>
+                    ))}
+                {ok.weeks.length === 1 && ok.weeks[0].targets.length > 5 && <li>and {ok.weeks[0].targets.length - 5} more</li>}
+                {ok.weeks.length > 6 && <li>and {ok.weeks.length - 6} more weeks</li>}
               </ul>
               {ok.problems.length > 0 && (
                 <ul className="mt-2 list-inside list-disc text-danger">
@@ -145,7 +159,7 @@ export function ImportPlanDialog({ week, onClose, onImported }: { week: string; 
             Cancel
           </button>
           <button onClick={run} disabled={!ok || busy} className="flex-1 rounded-xl bg-accent py-3 text-sm font-semibold text-accent-fg hover:opacity-90 disabled:opacity-50">
-            {busy ? 'Importing…' : ok ? `Import ${ok.targets.length}` : 'Import'}
+            {busy ? 'Importing…' : ok ? `Import ${count}` : 'Import'}
           </button>
         </div>
       </div>

@@ -8,11 +8,16 @@ import type { TargetInput } from './api'
 
 export const MAX_PLAN_BYTES = 200_000
 export const MAX_PLAN_TARGETS = 100
+export const MAX_PLAN_WEEKS = 60
 
-export interface PlanPreview {
+export interface PlanWeek {
   /** Monday of the week the targets go into. */
   week: string
   targets: TargetInput[]
+}
+
+export interface PlanPreview {
+  weeks: PlanWeek[]
   /** One line per target that was left out, so the user can fix the file. */
   problems: string[]
 }
@@ -99,9 +104,31 @@ function parseTarget(x: unknown, n: number, problems: string[]): TargetInput | n
   }
 }
 
+/** The weeks a plan was split into. A plan for one week has one entry. */
+function readWeek(raw: unknown, fallback: string, where: string): string {
+  if (raw === undefined) return fallback
+  if (typeof raw !== 'string' || !isValidISO(raw)) throw new Error(`${where}"week" must be a date like 2026-12-28.`)
+  return weekStartOf(raw)
+}
+
+function parseWeek(list: unknown[], week: string, problems: string[], prefix: string): PlanWeek | null {
+  const own: string[] = []
+  if (list.length > MAX_PLAN_TARGETS) own.push(`Only the first ${MAX_PLAN_TARGETS} targets are used.`)
+  const targets = list
+    .slice(0, MAX_PLAN_TARGETS)
+    .map((x, i) => parseTarget(x, i + 1, own))
+    .filter((t): t is TargetInput => t !== null)
+  problems.push(...own.map((p) => prefix + p))
+  return targets.length ? { week, targets } : null
+}
+
 /**
- * Accepts `{ "week": "YYYY-MM-DD", "targets": [...] }` or just the list of targets. `week` may be any
- * date in the week; without it the targets go to `fallbackWeek`. Throws when nothing can be imported.
+ * Accepts any of:
+ *  - a list of targets (they go to `fallbackWeek`),
+ *  - `{ "week"?: "YYYY-MM-DD", "targets": [...] }` for one week,
+ *  - `{ "weeks": [{ "week": "YYYY-MM-DD", "targets": [...] }, ...] }` for several weeks.
+ * `week` may be any date in the week. Other fields (plan name, phase, titles…) are ignored.
+ * Throws when nothing can be imported.
  */
 export function parsePlan(text: string, fallbackWeek: string): PlanPreview {
   if (text.length > MAX_PLAN_BYTES) throw new Error('That plan is too large (max 200 KB).')
@@ -111,21 +138,30 @@ export function parsePlan(text: string, fallbackWeek: string): PlanPreview {
   } catch {
     throw new Error('That is not valid JSON. Check for a missing comma or quote.')
   }
-  const list = Array.isArray(parsed) ? parsed : isObject(parsed) ? parsed.targets : undefined
-  if (!Array.isArray(list)) throw new Error('Expected a list of targets, or an object with a "targets" list.')
+  const problems: string[] = []
+  const weeks: PlanWeek[] = []
 
-  let week = fallbackWeek
-  if (isObject(parsed) && parsed.week !== undefined) {
-    if (typeof parsed.week !== 'string' || !isValidISO(parsed.week)) throw new Error('"week" must be a date like 2026-12-28.')
-    week = weekStartOf(parsed.week)
+  if (isObject(parsed) && Array.isArray(parsed.weeks)) {
+    if (parsed.weeks.length > MAX_PLAN_WEEKS) problems.push(`Only the first ${MAX_PLAN_WEEKS} weeks are used.`)
+    parsed.weeks.slice(0, MAX_PLAN_WEEKS).forEach((w: unknown, i: number) => {
+      const where = `Week ${i + 1}: `
+      if (!isObject(w) || !Array.isArray(w.targets)) throw new Error(`${where}expected an object with a "targets" list.`)
+      if (w.week === undefined) throw new Error(`${where}each week needs a "week" date like 2026-12-28.`)
+      const week = readWeek(w.week, fallbackWeek, where)
+      const found = parseWeek(w.targets, week, problems, `${where}`)
+      if (found) weeks.push(found)
+    })
+  } else {
+    const list = Array.isArray(parsed) ? parsed : isObject(parsed) ? parsed.targets : undefined
+    if (!Array.isArray(list)) throw new Error('Expected a list of targets, an object with a "targets" list, or an object with a "weeks" list.')
+    const found = parseWeek(list, readWeek(isObject(parsed) ? parsed.week : undefined, fallbackWeek, ''), problems, '')
+    if (found) weeks.push(found)
   }
 
-  const problems: string[] = []
-  if (list.length > MAX_PLAN_TARGETS) problems.push(`Only the first ${MAX_PLAN_TARGETS} targets are used.`)
-  const targets = list
-    .slice(0, MAX_PLAN_TARGETS)
-    .map((x, i) => parseTarget(x, i + 1, problems))
-    .filter((t): t is TargetInput => t !== null)
-  if (!targets.length) throw new Error(problems[0] ?? 'The plan has no targets.')
-  return { week, targets, problems }
+  if (!weeks.length) throw new Error(problems[0] ?? 'The plan has no targets.')
+  // Two entries for the same week are merged, so the duplicate check sees them together.
+  const merged = [...weeks.reduce((m, w) => m.set(w.week, [...(m.get(w.week) ?? []), ...w.targets]), new Map<string, TargetInput[]>())]
+  return { weeks: merged.map(([week, targets]) => ({ week, targets })), problems }
 }
+
+export const planTargetCount = (p: PlanPreview) => p.weeks.reduce((n, w) => n + w.targets.length, 0)
