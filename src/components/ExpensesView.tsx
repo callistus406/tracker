@@ -1,9 +1,12 @@
 'use client'
 
 import Link from 'next/link'
+import { useSearchParams } from 'next/navigation'
 import { useEffect, useState, type FormEvent } from 'react'
 import { api } from '@/lib/api'
-import { today, toISO } from '@/lib/dates'
+import { addDays, parseISO, today, toISO } from '@/lib/dates'
+import { repeatFor } from '@/lib/recurrence'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import {
   addMonths,
   byCategory,
@@ -13,6 +16,7 @@ import {
   formatDay,
   formatMonth,
   loadSpend,
+  monthlyTotals,
   money,
   monthBounds,
   monthKey,
@@ -21,6 +25,7 @@ import {
 } from '@/lib/spend'
 import { useExpenses } from '@/lib/useExpenses'
 import { CATEGORY_LABEL, type Category, type Expense } from '@/types'
+import { BarChart } from './Charts'
 import { CategoryChips, ExpenseForm, parseAmount } from './ExpenseForm'
 import { IconPlus } from './Icons'
 import { PeriodNav } from './PeriodNav'
@@ -30,7 +35,8 @@ const LAST_CATEGORY = 'tt-last-category'
 
 export default function ExpensesView() {
   const toast = useToast()
-  const [month, setMonth] = useState(() => monthKey(today()))
+  const asked = useSearchParams().get('month')
+  const [month, setMonth] = useState(() => (asked && /^\d{4}-(0[1-9]|1[0-2])$/.test(asked) ? asked : monthKey(today())))
   const { from, to, days } = monthBounds(month)
   const t = useExpenses(from, to)
   const thisMonth = monthKey(today())
@@ -45,6 +51,14 @@ export default function ExpensesView() {
   const [category, setCategory] = useState<Category>('food')
   const [date, setDate] = useState(today())
   const [formError, setFormError] = useState<string | null>(null)
+  const [monthly, setMonthly] = useState(false)
+
+  // Totals for the last six months, for the chart.
+  const version = useSyncVersion()
+  const [history, setHistory] = useState<Expense[]>([])
+  useEffect(() => {
+    api.expenses.all().then(setHistory).catch(() => {})
+  }, [version, t.items])
 
   useEffect(() => {
     setCfg(loadSpend())
@@ -72,6 +86,19 @@ export default function ExpensesView() {
     setFormError(null)
     try {
       await t.add({ amount: n, category, note, date })
+      if (monthly) {
+        // This one is logged; the rule adds the same amount every month from the next day on.
+        await api.rules.create({
+          what: 'expense',
+          title: note.trim() || CATEGORY_LABEL[category],
+          amount: n,
+          category,
+          repeat: repeatFor('monthly', date),
+          startDate: addDays(date, 1),
+        })
+        setMonthly(false)
+        toast('Repeats every month. Manage it under Recurring in Settings.')
+      }
       try {
         localStorage.setItem(LAST_CATEGORY, category)
       } catch {}
@@ -191,8 +218,24 @@ export default function ExpensesView() {
             <IconPlus />
           </button>
         </div>
+        <label className="flex items-center gap-2.5 text-sm text-muted">
+          <input type="checkbox" checked={monthly} onChange={(e) => setMonthly(e.target.checked)} className="size-5 accent-[var(--accent)]" />
+          Repeat every month (on day {parseISO(date).getDate()})
+        </label>
         {formError && <p className="text-sm text-danger" role="alert">{formError}</p>}
       </form>
+
+      {history.length > 0 && (
+        <BarChart
+          caption="Spending, last 6 months"
+          bars={monthlyTotals(history, thisMonth, 6).map((m) => ({
+            label: formatMonth(m.month).slice(0, 3),
+            value: m.total,
+            title: fmt(m.total),
+            over: cfg.budget > 0 && m.total > cfg.budget,
+          }))}
+        />
+      )}
 
       {cats.length > 0 && (
         <section className="rounded-2xl border border-line bg-surface p-4" aria-label="By category">
@@ -207,12 +250,16 @@ export default function ExpensesView() {
                 >
                   <span className="flex items-baseline justify-between gap-3 text-sm">
                     <span className="min-w-0 truncate">{CATEGORY_LABEL[c.id]}</span>
-                    <span className="min-w-0 text-right tabular-nums text-muted wrap-anywhere">
-                      {fmt(c.total)} · {Math.round((c.total / total) * 100)}%
+                    <span className={`min-w-0 text-right tabular-nums wrap-anywhere ${cfg.categories[c.id] && c.total > cfg.categories[c.id]! ? 'font-medium text-danger' : 'text-muted'}`}>
+                      {fmt(c.total)}
+                      {cfg.categories[c.id] ? ` of ${fmt(cfg.categories[c.id]!)}` : ` · ${Math.round((c.total / total) * 100)}%`}
                     </span>
                   </span>
                   <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-line">
-                    <span className="block h-full rounded-full bg-accent" style={{ width: `${(c.total / cats[0].total) * 100}%` }} />
+                    <span
+                      className={`block h-full rounded-full ${cfg.categories[c.id] && c.total > cfg.categories[c.id]! ? 'bg-danger' : 'bg-accent'}`}
+                      style={{ width: `${cfg.categories[c.id] ? Math.min(100, (c.total / cfg.categories[c.id]!) * 100) : (c.total / cats[0].total) * 100}%` }}
+                    />
                   </span>
                 </button>
               </li>
