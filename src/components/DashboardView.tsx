@@ -7,10 +7,12 @@ import { syncStatus } from '@/lib/sync'
 import { anyEnabled, loadSettings } from '@/lib/reminders'
 import { loadSpend, money, monthBounds, monthKey, sumOf, DEFAULT_SPEND, type SpendSettings } from '@/lib/spend'
 import { useExpenses } from '@/lib/useExpenses'
-import { currentWeekStart, formatLong, formatRange, today, weekEndOf, weekNumber } from '@/lib/dates'
+import { currentWeekStart, formatLong, formatRange, now, today, weekEndOf, weekNumber } from '@/lib/dates'
 import { useTargets, type TargetsApi } from '@/lib/useTargets'
 import type { Target } from '@/types'
-import { IconSliders } from './Icons'
+import { finishWelcome, loadHidden, welcomeDone, type DashCard } from '@/lib/dashboard'
+import { FocusPick, IntentionCard, LearnCard, LevelCard, MoodCard, OnThisDay } from './DashboardCards'
+import { IconSearch, IconSliders } from './Icons'
 import { ProgressBar, summarize } from './Progress'
 import { TargetCheck } from './TargetCheck'
 
@@ -81,7 +83,7 @@ export default function DashboardView() {
   const week = currentWeekStart()
   const daily = useTargets(api.daily, date)
   const weekly = useTargets(api.weekly, week)
-  const hour = new Date().getHours()
+  const hour = now().getHours()
   const { from, to } = monthBounds(monthKey(date))
   const spent = useExpenses(from, to)
   const [cfg, setCfg] = useState<SpendSettings>(DEFAULT_SPEND)
@@ -99,17 +101,29 @@ export default function DashboardView() {
     } catch {}
   }, [])
   const [nudge, setNudge] = useState(false)
+  const [hidden, setHidden] = useState<DashCard[]>([])
+  const [welcome, setWelcome] = useState(false)
+  useEffect(() => {
+    setHidden(loadHidden())
+    setWelcome(!welcomeDone() && !hasData())
+  }, [])
+  const show = (c: DashCard) => !hidden.includes(c)
 
   return (
-    <div className="space-y-5">
+    <div data-wide className="space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-muted">{formatLong(date)}</p>
           <h1 className="text-2xl font-semibold">{hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'}</h1>
         </div>
-        <Link href="/settings" aria-label="Settings" className="-m-1 shrink-0 rounded-xl p-3 text-muted hover:bg-line/50 md:hidden">
-          <IconSliders />
-        </Link>
+        <div className="-m-1 flex shrink-0 md:hidden">
+          <Link href="/search" aria-label="Search" className="rounded-xl p-3 text-muted hover:bg-line/50">
+            <IconSearch />
+          </Link>
+          <Link href="/settings" aria-label="Settings" className="rounded-xl p-3 text-muted hover:bg-line/50">
+            <IconSliders />
+          </Link>
+        </div>
       </div>
       {needsBackup && (
         <Link href="/settings#backup" className="flex items-center justify-between gap-3 rounded-2xl bg-warn-soft px-4 py-3 text-sm text-warn">
@@ -136,6 +150,29 @@ export default function DashboardView() {
           </button>
         </div>
       )}
+      {welcome && (
+        <section className="rounded-2xl border border-line bg-surface p-4 sm:p-5" aria-labelledby="welcome">
+          <h2 id="welcome" className="font-semibold">Welcome 👋</h2>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
+            <li>Add a target on Daily. Quick add understands “gym tomorrow 6pm #health”.</li>
+            <li>Swipe left or right on Daily and Weekly to change the day or week.</li>
+            <li>Finish targets to earn XP, build streaks and unlock badges.</li>
+            <li>Your data stays on this device. Back it up or connect sync in Settings.</li>
+          </ul>
+          <div className="mt-3 flex gap-2">
+            <Link href="/daily" onClick={finishWelcome} className="rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-fg">Add my first target</Link>
+            <button
+              onClick={() => {
+                finishWelcome()
+                setWelcome(false)
+              }}
+              className="rounded-xl px-4 py-2.5 text-sm text-muted hover:bg-line/50"
+            >
+              Got it
+            </button>
+          </div>
+        </section>
+      )}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card
           title="Today"
@@ -154,7 +191,10 @@ export default function DashboardView() {
           empty="No targets for this week yet."
         />
       </div>
-      <Link href="/expenses" className="block rounded-2xl border border-line bg-surface p-4 hover:border-accent sm:p-5">
+      {show('focus') && <FocusPick />}
+      {show('level') && <LevelCard />}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {show('spending') && <Link href="/expenses" className="block rounded-2xl border border-line bg-surface p-4 hover:border-accent sm:p-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="font-semibold">Spending</h2>
@@ -174,7 +214,12 @@ export default function DashboardView() {
         <p className="mt-3 text-sm text-accent">
           {todayTotal > 0 ? `${money(todayTotal, cfg.currency)} today · ` : ''}Open Expenses →
         </p>
-      </Link>
+      </Link>}
+      {show('learn') && <LearnCard />}
+      {show('mood') && <MoodCard />}
+      {show('intention') && <IntentionCard />}
+      {show('onthisday') && <OnThisDay />}
+      </div>
     </div>
   )
 }
