@@ -4,7 +4,9 @@ import { usePathname, useSearchParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
 import { addDays, formatLong, isValidISO, today, weekStartOf } from '@/lib/dates'
+import { useSnapshot } from '@/lib/useSnapshot'
 import { useSyncVersion } from '@/lib/useSyncVersion'
+import { useToast } from './Toast'
 import { useTargets } from '@/lib/useTargets'
 import { summarize } from './Progress'
 import { PeriodNav } from './PeriodNav'
@@ -19,6 +21,18 @@ export default function DailyView() {
   const go = (d: string) => window.history.pushState(null, '', d === today() ? pathname : `${pathname}?date=${d}`)
 
   const t = useTargets(api.daily, date)
+  const toast = useToast()
+  const snap = useSnapshot()
+  const isRest = !!snap?.marks.some((m) => m.type === 'rest' && m.key === date)
+  const toggleRest = async () => {
+    try {
+      if (isRest) await api.marks.clear('rest', date)
+      else await api.marks.setRest(date)
+      toast(isRest ? 'Rest day removed' : 'Rest day: your streak is safe')
+    } catch (e) {
+      toast((e as Error).message)
+    }
+  }
 
   // Per-day totals for the week strip; the open day is computed live from the list.
   const weekStart = weekStartOf(date)
@@ -33,10 +47,20 @@ export default function DailyView() {
   }, [weekStart, count, version])
   const live = summarize(t.items)
 
+  // Titles of this week's weekly targets, so a daily target can show which one it counts toward.
+  const [goals, setGoals] = useState<Record<string, string>>({})
+  useEffect(() => {
+    api.weekly
+      .list(weekStart)
+      .then((rows) => setGoals(Object.fromEntries(rows.map((r) => [r._id, r.title]))))
+      .catch(() => {})
+  }, [weekStart, version])
+
   return (
     <TargetsPage
       t={t}
       adapter={api.daily}
+      meta={(i) => [...(i.goalId && goals[i.goalId] ? [`↗ ${goals[i.goalId]}`] : []), ...(i.ruleId ? ['↻ repeats'] : []), ...(i.carry ? ['carries over'] : [])]}
       periodKey={date}
       noun="day"
       onStep={(dir) => go(addDays(date, dir))}
@@ -44,6 +68,16 @@ export default function DailyView() {
         <div>
           <p className="text-sm text-muted">Daily targets{date === today() && ' · Today'}</p>
           <h1 className="text-2xl font-semibold">{formatLong(date)}</h1>
+          {date <= today() && (
+            <button
+              onClick={toggleRest}
+              aria-pressed={isRest}
+              title="One a week. It keeps your streak going without counting toward it."
+              className={`mt-1.5 rounded-full px-3 py-1.5 text-xs ${isRest ? 'bg-accent-soft font-medium text-accent' : 'border border-line text-muted hover:bg-line/50'}`}
+            >
+              {isRest ? '🛌 Rest day · undo' : '🛌 Make this a rest day'}
+            </button>
+          )}
         </div>
       }
       nav={
