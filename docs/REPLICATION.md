@@ -315,3 +315,23 @@ Tests: `seed.test.ts` (determinism, validity through `cleanItem`, ids, Mondays a
 - Client (`lib/push.ts`): `syncTimer(session | null)`, called from `FocusRunner` whenever the running session changes. It posts `{action:'timer', endpoint, timer}` when one starts and `{action:'timer-cancel', endpoint}` when it stops. `tt-timer-pushed` remembers what was last sent, so nothing is posted twice, and it is only set after a successful call. It does nothing unless push is on and sync is connected.
 - Server: `app/api/push/route.ts` handles both actions behind the passcode, validating before touching the database, and only updates a device that already subscribed. The timer is stored as `PushDoc.timer`. `app/api/push/send/route.ts` checks each device's timer at the start of its per-device loop; when `timerDue`, it sends the notification (tag `focus`, TTL 10 minutes) and unsets the timer, so it is sent once. It runs from the same every-minute scheduler as reminders, so the alert can be up to a minute late.
 - The browser and server notifications share the tag `focus`, so if both fire the user sees one. The minutes are still logged to the target when the app next opens.
+
+---
+
+# Addendum: weekly plan import
+
+- `lib/planImport.ts` (pure): `parsePlan(text, fallbackWeek)` returns `{ week, targets: TargetInput[], problems }`. Input is `{ "week"?: "YYYY-MM-DD", "targets": [...] }` or a bare list. `week` may be any date in the week (resolved to its Monday); without it the targets use `fallbackWeek` (the week being viewed). A target is an object or just a title string. Fields: `title` (1–200), `description` (≤1000), `status`, `tags` (`cleanTags`), `durationMin` (`cleanDuration`), `subtasks` (strings or `{ title, done }`; ids are generated). A bad target is left out with a line in `problems`; it throws when the text is not JSON, is over 200 KB, has an invalid `week`, or nothing usable remains. At most 100 targets.
+- `api.importPlan(week, targets)` (`lib/api.ts`) creates the targets through the normal `weekly.create`, in file order (it passes an increasing `order`, which `create` now honours when given), and skips a title already in that week (case-insensitive), including repeats inside the file. Returns `{ added, skipped }`. Because it uses `create`, sync, backups and validation behave as for any target.
+- `components/ImportPlanDialog.tsx`: textarea plus "Load from a file", a live preview (count, first five titles, problems) re-parsed on every change, and a Format help section with an example. The **Import JSON** button is in the Weekly page's toolbar (`TargetsPage`, `noun === 'week'`). Tests are in `lib/planImport.test.ts`.
+
+---
+
+# Addendum: reference links
+
+- `types.ts`: `Link { url: string; title?: string }` and `Target.links?: Link[]` (daily and weekly targets).
+- `lib/records.ts`: `cleanUrl` (the single address validator: http/https only, a bare host like `example.com/x` becomes `https://`, must contain a dot, max 2000 characters, so `javascript:`, `data:` and `file:` are refused) and `cleanLinks` (valid, unique by address, title ≤100, at most `MAX_LINKS` = 10). `cleanItem` runs it, so sync, backup import and the server all drop unsafe links from untrusted input.
+- `lib/api.ts`: `TargetInput.links`; `check` throws "Links must be web addresses…" for a bad one (the form shows it rather than dropping it silently), `create`/`update` store the cleaned list (empty list clears it), search matches link addresses and labels.
+- `lib/planImport.ts`: `links` accepts addresses or `{ url, title }`; a bad link is dropped with a line in `problems` while the target is still imported.
+- UI: `TargetForm` has a Links section (address + optional label + Add; a half-typed link is added on Save, a bad one blocks Save with a message). `TargetItem` shows each link as `<a target="_blank" rel="noopener noreferrer">` with the label, or `host/path` when there is none, 44px tall, with a screen-reader note that it opens a new tab. *Copy over* carries links.
+- Not carried: recurring rules and templates do not hold links yet.
+
