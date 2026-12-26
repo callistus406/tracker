@@ -1,6 +1,8 @@
 'use client'
 
 import { useEffect } from 'react'
+import { ensureToday } from '@/lib/api'
+import { refreshPush } from '@/lib/push'
 import { dueReminders, markFired, notify, unmarkFired, wasFired } from '@/lib/reminders'
 import { useToast } from './Toast'
 
@@ -12,6 +14,7 @@ export function ReminderRunner() {
 
   useEffect(() => {
     const tick = () => {
+      ensureToday() // recurring and carried-over targets for today, so their reminders exist
       const fresh = dueReminders().filter((d) => !wasFired(d.id))
       fresh.forEach((d) => markFired(d.id))
       Promise.all(fresh.map((d) => notify(d.title, d.body, d.url, d.id))).then((shown) => {
@@ -26,6 +29,7 @@ export function ReminderRunner() {
       })
     }
     tick()
+    refreshPush() // keeps the server's copy of the time zone and settings current
     const timer = setInterval(tick, CHECK_MS)
     document.addEventListener('visibilitychange', tick)
     window.addEventListener('focus', tick)
