@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { parsePlan } from './planImport'
+import { parsePlan, planTargetCount } from './planImport'
 import { cleanLinks, cleanRecord, cleanUrl } from './records'
 
 const WEEK = '2026-12-21'
@@ -20,20 +20,20 @@ describe('parsePlan', () => {
       }),
       WEEK,
     )
-    expect(p.week).toBe('2026-12-28') // any date in the week resolves to its Monday
-    expect(p.targets).toHaveLength(2)
-    expect(p.targets[0]).toMatchObject({ title: 'Read papers', description: 'Eval', tags: ['research'], durationMin: 90, status: 'in_progress' })
-    expect(p.targets[0].subtasks!.map((s) => [s.title, s.done])).toEqual([['A', false], ['B', true]])
-    expect(new Set(p.targets[0].subtasks!.map((s) => s.id)).size).toBe(2)
-    expect(p.targets[1]).toEqual({ title: 'Just a title', description: '' })
+    expect(p.weeks[0].week).toBe('2026-12-28') // any date in the week resolves to its Monday
+    expect(p.weeks[0].targets).toHaveLength(2)
+    expect(p.weeks[0].targets[0]).toMatchObject({ title: 'Read papers', description: 'Eval', tags: ['research'], durationMin: 90, status: 'in_progress' })
+    expect(p.weeks[0].targets[0].subtasks!.map((s) => [s.title, s.done])).toEqual([['A', false], ['B', true]])
+    expect(new Set(p.weeks[0].targets[0].subtasks!.map((s) => s.id)).size).toBe(2)
+    expect(p.weeks[0].targets[1]).toEqual({ title: 'Just a title', description: '' })
     expect(p.problems).toEqual([])
   })
   it('accepts a bare list and uses the fallback week', () => {
-    expect(parsePlan('[{"title":"x"}]', WEEK)).toMatchObject({ week: WEEK, targets: [{ title: 'x' }] })
+    expect(parsePlan('[{"title":"x"}]', WEEK)).toMatchObject({ weeks: [{ week: WEEK, targets: [{ title: 'x' }] }] })
   })
   it('skips bad targets with a reason and keeps the good ones', () => {
     const p = parsePlan(JSON.stringify([{ title: 'ok' }, { title: '' }, { title: 'b', durationMin: 0 }, { title: 'c', status: 'nope' }, 7]), WEEK)
-    expect(p.targets.map((t) => t.title)).toEqual(['ok'])
+    expect(p.weeks[0].targets.map((t) => t.title)).toEqual(['ok'])
     expect(p.problems).toHaveLength(4)
     expect(p.problems.join('\n')).toMatch(/durationMin/)
   })
@@ -47,9 +47,39 @@ describe('parsePlan', () => {
   })
 })
 
+describe('multi-week plans', () => {
+  const plan = {
+    plan: '90-day plan',
+    startDate: '2026-12-28',
+    weeks: [
+      { week: '2026-12-28', phase: 'Phase 1', title: 'Week 1', targets: [{ title: 'Mon', durationMin: 60, links: [{ url: 'https://a.dev', title: 'A' }] }, { title: 'Tue' }] },
+      { week: '2027-01-04', targets: [{ title: 'Mon' }] },
+    ],
+  }
+  it('reads a weeks list, ignoring the plan-level fields', () => {
+    const p = parsePlan(JSON.stringify(plan), WEEK)
+    expect(p.weeks.map((w) => [w.week, w.targets.length])).toEqual([['2026-12-28', 2], ['2027-01-04', 1]])
+    expect(planTargetCount(p)).toBe(3)
+    expect(p.problems).toEqual([])
+  })
+  it('puts a problem under the week it came from, and keeps the other weeks', () => {
+    const bad = { weeks: [{ week: '2026-12-28', targets: [{ title: 'ok' }, { title: 'x', durationMin: 0 }] }] }
+    expect(parsePlan(JSON.stringify(bad), WEEK).problems[0]).toMatch(/^Week 1: Target 2/)
+  })
+  it('refuses a week without a date or with a bad one', () => {
+    expect(() => parsePlan(JSON.stringify({ weeks: [{ targets: [{ title: 'x' }] }] }), WEEK)).toThrow(/Week 1: each week needs/)
+    expect(() => parsePlan(JSON.stringify({ weeks: [{ week: 'soon', targets: [{ title: 'x' }] }] }), WEEK)).toThrow(/Week 1: "week"/)
+  })
+  it('merges two entries for the same week', () => {
+    const p = parsePlan(JSON.stringify({ weeks: [{ week: '2026-12-28', targets: ['a'] }, { week: '2026-12-30', targets: ['b'] }] }), WEEK)
+    expect(p.weeks).toHaveLength(1)
+    expect(p.weeks[0].targets.map((t) => t.title)).toEqual(['a', 'b'])
+  })
+})
+
 describe('api.importPlan', () => {
   it('adds targets in file order and skips titles already in the week', async () => {
-    const { week, targets } = parsePlan('[{"title":"One"},{"title":"Two","durationMin":30},{"title":"one"}]', WEEK)
+    const { weeks: [{ week, targets }] } = parsePlan('[{"title":"One"},{"title":"Two","durationMin":30},{"title":"one"}]', WEEK)
     expect(await api.importPlan(week, targets)).toEqual({ added: 2, skipped: 1 })
     expect((await api.weekly.list(week)).map((t) => t.title)).toEqual(['One', 'Two'])
     expect((await api.weekly.list(week))[1].durationMin).toBe(30)
@@ -84,7 +114,7 @@ describe('reference links', () => {
   })
   it('imports links from a plan and reports the bad ones without losing the target', () => {
     const p = parsePlan(JSON.stringify([{ title: 'T', links: ['https://a.dev/x', { url: 'b.dev', title: 'B' }, 'javascript:x', 'https://a.dev/x'] }]), WEEK)
-    expect(p.targets[0].links).toEqual([{ url: 'https://a.dev/x' }, { url: 'https://b.dev/', title: 'B' }])
+    expect(p.weeks[0].targets[0].links).toEqual([{ url: 'https://a.dev/x' }, { url: 'https://b.dev/', title: 'B' }])
     expect(p.problems).toHaveLength(1)
     expect(p.problems[0]).toMatch(/not a web address/)
   })

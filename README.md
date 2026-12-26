@@ -5,7 +5,7 @@ Personal daily & weekly target tracker with an expense log. A Next.js (React, Ty
 ## Features
 - **Daily targets** — one list per calendar day, with an optional reminder time.
 - **Weekly targets** — one list per Monday–Sunday week.
-- **Import a weekly plan** — on the Weekly page, **Import JSON** fills a week from pasted JSON or a file: `{ "week": "2026-12-28", "targets": [{ "title", "description", "tags", "durationMin", "status", "subtasks" }] }` (a target can be just a title string; a bare list also works). Titles already in that week are skipped, so importing twice is safe. See [src/lib/planImport.ts](src/lib/planImport.ts).
+- **Import a weekly plan** — on the Weekly page, **Import JSON** fills a week from pasted JSON or a file: `{ "week": "2026-12-28", "targets": [{ "title", "description", "tags", "durationMin", "status", "subtasks" }] }` (a target can be just a title string; a bare list also works). For several weeks at once use `{ "weeks": [{ "week": "2026-12-28", "targets": [...] }, ...] }` (other fields such as plan name or phase are ignored). Titles already in that week are skipped, so importing twice is safe. See [src/lib/planImport.ts](src/lib/planImport.ts).
 - **Status** — each target is *Not started*, *In progress* or *Completed*; progress and percentages roll up per day/week.
 - **Quick add** — type `gym tomorrow 6pm #health` and the day, reminder time and tag are filled in.
 - **Tags and subtasks** — tags with a filter; subtasks inside a target drive its status (all done = completed).
