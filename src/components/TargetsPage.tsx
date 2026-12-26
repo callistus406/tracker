@@ -10,6 +10,7 @@ import { repeatFor } from '@/lib/recurrence'
 import type { Adapter, TargetsApi } from '@/lib/useTargets'
 import type { Target } from '@/types'
 import { IconPlus, IconSliders } from './Icons'
+import { ImportPlanDialog } from './ImportPlanDialog'
 import { ProgressCard } from './Progress'
 import { TargetForm, type FormValues } from './TargetForm'
 import { TargetItem } from './TargetItem'
@@ -40,6 +41,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
   const [quick, setQuick] = useState('')
   const [tag, setTag] = useState<string | null>(null)
   const [templates, setTemplates] = useState(false)
+  const [importing, setImporting] = useState(false)
   const touch = useRef<{ x: number; y: number } | null>(null)
 
   // Re-render each minute so "overdue" reminder chips stay accurate while the page is open.
@@ -72,7 +74,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
   const bringOver = async () => {
     const batch = carry
     try {
-      for (const i of batch) await t.add({ title: i.title, description: i.description, tags: i.tags, durationMin: i.durationMin })
+      for (const i of batch) await t.add({ title: i.title, description: i.description, tags: i.tags, durationMin: i.durationMin, links: i.links })
       toast(`Copied ${batch.length} unfinished ${batch.length === 1 ? 'target' : 'targets'}`)
     } catch (e) {
       t.setError((e as Error).message)
@@ -226,7 +228,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
         </button>
       </form>
 
-      {(t.items.length > 0 || noun === 'day') && (
+      {(t.items.length > 0 || noun === 'day' || noun === 'week') && (
         <div className="flex flex-wrap items-center gap-1">
           {t.items.length > 0 && (
             <>
@@ -238,6 +240,11 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
           {noun === 'day' && (
             <button onClick={() => setTemplates(true)} className="ml-auto rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
               Templates
+            </button>
+          )}
+          {noun === 'week' && (
+            <button onClick={() => setImporting(true)} className="ml-auto rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
+              Import JSON
             </button>
           )}
         </div>
@@ -313,6 +320,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
         </ul>
       )}
 
+      {importing && <ImportPlanDialog week={periodKey} onClose={() => setImporting(false)} onImported={t.reload} />}
       {templates && <TemplatesDialog date={periodKey} onClose={() => setTemplates(false)} onApplied={t.reload} />}
 
       {form && (
