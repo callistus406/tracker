@@ -5,9 +5,11 @@ Personal daily & weekly target tracker with an expense log. A Next.js (React, Ty
 ## Features
 - **Daily targets** — one list per calendar day, with an optional reminder time.
 - **Weekly targets** — one list per Monday–Sunday week.
+- **Import a weekly plan** — on the Weekly page, **Import JSON** fills a week from pasted JSON or a file: `{ "week": "2026-12-28", "targets": [{ "title", "description", "tags", "durationMin", "status", "subtasks" }] }` (a target can be just a title string; a bare list also works). Titles already in that week are skipped, so importing twice is safe. See [src/lib/planImport.ts](src/lib/planImport.ts).
 - **Status** — each target is *Not started*, *In progress* or *Completed*; progress and percentages roll up per day/week.
 - **Quick add** — type `gym tomorrow 6pm #health` and the day, reminder time and tag are filled in.
 - **Tags and subtasks** — tags with a filter; subtasks inside a target drive its status (all done = completed).
+- **Reference links** — attach up to 10 links (paper, article, doc) to any daily or weekly target, with an optional label. They show as tap-to-open links on the target, are searchable, travel with *Copy over*, and can be set in the weekly JSON import (`"links": ["https://…", { "url", "title" }]`). Only `http(s)` addresses are accepted.
 - **Durations and timers** — give a target a planned duration (15m, 30m, 45m, 1h, 1.5h or any number of minutes). *Start timer* counts it down; when time is up you get a notification, a sound and a *Mark done* button, and the time is added to the target's focus total. Copy over, templates and recurring targets keep the duration.
 - **Recurring** — daily/weekday/weekly/monthly targets and expenses that appear on their own (**Settings → Recurring**, or choose *Repeat* when adding).
 - **Carry over** — mark a target to move itself to today if it is still open after its day. *Copy over* stays manual.
