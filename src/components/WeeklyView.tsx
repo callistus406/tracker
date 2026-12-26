@@ -1,8 +1,11 @@
 'use client'
 
+import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
+import { useEffect, useState } from 'react'
 import { api } from '@/lib/api'
 import { addDays, currentWeekStart, formatRange, isValidISO, weekEndOf, weekNumber, weekStartOf } from '@/lib/dates'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import { useTargets } from '@/lib/useTargets'
 import { PeriodNav } from './PeriodNav'
 import { TargetsPage } from './TargetsPage'
@@ -18,18 +21,29 @@ export default function WeeklyView() {
   }
   const t = useTargets(api.weekly, start)
 
+  // How many daily targets point at each weekly target, and how many of those are done.
+  const version = useSyncVersion()
+  const [goals, setGoals] = useState<Record<string, { done: number; total: number }>>({})
+  useEffect(() => {
+    api.goalProgress(start).then(setGoals).catch(() => {})
+  }, [start, version, t.items])
+
   return (
     <TargetsPage
       t={t}
       adapter={api.weekly}
       periodKey={start}
       noun="week"
+      meta={(i) => (goals[i._id] ? [`${goals[i._id].done}/${goals[i._id].total} daily done`] : [])}
       onStep={(dir) => go(addDays(start, dir * 7))}
       heading={
         <div>
           <p className="text-sm text-muted">Weekly targets{start === currentWeekStart() && ' · This week'}</p>
           <h1 className="text-2xl font-semibold">Week {weekNumber(start)}</h1>
           <p className="text-muted">{formatRange(start, weekEndOf(start))}</p>
+          <Link href={`/review?week=${start}`} className="mt-1 inline-block py-1 text-sm font-medium text-accent hover:underline">
+            Weekly review →
+          </Link>
         </div>
       }
       nav={
