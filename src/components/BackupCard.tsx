@@ -46,7 +46,7 @@ export function BackupCard() {
         before changing phones or clearing browser data.
       </p>
       <p className="mt-2 text-xs text-muted">
-        Last backup: {last ? new Date(last).toLocaleDateString('en-US', { dateStyle: 'medium' }) : 'never'}
+        Last backup: {last ? new Date(last).toLocaleDateString(undefined, { dateStyle: 'medium' }) : 'never'}
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <button onClick={download} className="rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-fg hover:opacity-90">
