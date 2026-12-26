@@ -1,7 +1,7 @@
 // Offline-first: every page is static and data is on the device, so once visited it opens with no connection.
-const VERSION = 'v5'
+const VERSION = 'v9'
 const CACHE = `shell-${VERSION}`
-const PAGES = ['/', '/daily/', '/weekly/', '/history/', '/settings/', '/expenses/']
+const PAGES = ['/', '/daily/', '/weekly/', '/history/', '/settings/', '/expenses/', '/search/', '/review/', '/recurring/', '/progress/', '/year/', '/more/', '/learn/']
 const EXTRA = ['/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png']
 
 // Pre-cache every page plus the scripts/styles they reference, so each screen works offline on first install.
@@ -62,6 +62,24 @@ self.addEventListener('fetch', (e) => {
   if (req.mode === 'navigate') e.respondWith(staleWhileRevalidate(req, { ignoreSearch: true }))
   else if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/')) e.respondWith(cacheFirst(req))
   else e.respondWith(staleWhileRevalidate(req))
+})
+
+// A reminder sent by the server while the app was closed. The tag matches the on-device one, so a
+// reminder that both fire shows once.
+self.addEventListener('push', (e) => {
+  let d = {}
+  try {
+    d = e.data.json()
+  } catch {}
+  e.waitUntil(
+    self.registration.showNotification(d.title || 'Target Tracker', {
+      body: d.body || '',
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: d.tag,
+      data: { url: d.url || '/' },
+    }),
+  )
 })
 
 // Tapping a reminder opens (or focuses) the app on the right page.
