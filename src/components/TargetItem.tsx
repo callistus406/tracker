@@ -7,6 +7,12 @@ import { IconBell, IconMore } from './Icons'
 import { TargetCheck } from './TargetCheck'
 
 /** 45 → "45m", 90 → "1h 30m". */
+/** Site name plus path for a link without a label, e.g. "arxiv.org/abs/1706.03762". */
+const linkLabel = (url: string) => {
+  const u = new URL(url)
+  const path = u.pathname === '/' ? '' : u.pathname
+  return `${u.hostname.replace(/^www\./, '')}${path}`
+}
 const minutesLabel = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}` : `${m}m`)
 
 interface Props {
@@ -95,6 +101,20 @@ export function TargetItem({ item, overdue, moveLabel, meta = [], onSubtasks, on
                   />
                   <span className={`min-w-0 wrap-anywhere ${s.done ? 'text-muted line-through' : ''}`}>{s.title}</span>
                 </label>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {item.links && item.links.length > 0 && (
+          <ul className="mt-2 flex flex-wrap gap-x-3 text-sm" aria-label="Links">
+            {item.links.map((l) => (
+              <li key={l.url} className="min-w-0">
+                <a href={l.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 max-w-full items-center gap-1 text-accent hover:underline">
+                  <span className="truncate">{l.title ?? linkLabel(l.url)}</span>
+                  <span aria-hidden>↗</span>
+                  <span className="sr-only">(opens in a new tab)</span>
+                </a>
               </li>
             ))}
           </ul>
