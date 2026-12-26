@@ -13,7 +13,40 @@ export function parseISO(s: string): Date {
 export const isValidISO = (s: string | null): s is string =>
   !!s && /^\d{4}-\d{2}-\d{2}$/.test(s) && toISO(parseISO(s)) === s
 
-export const today = () => toISO(new Date())
+// ---- Developer clock ----
+// With developer tools on, "now" can be shifted so dates, streaks, recurring items and reminders can
+// be tested without changing the device clock. Only calendar logic uses it: records are still stamped
+// with the real time, so edits made while time-travelling sort correctly when synced.
+export const DEV_KEY = 'tt-dev'
+const OFFSET_KEY = 'tt-dev-offset'
+let offset: number | null = null
+
+export const devEnabled = () => typeof localStorage !== 'undefined' && localStorage.getItem(DEV_KEY) === '1'
+
+/** Milliseconds added to the real clock; always 0 unless developer tools are on. */
+export function clockOffset(): number {
+  if (offset === null) {
+    offset = 0
+    try {
+      const n = Number(localStorage.getItem(OFFSET_KEY))
+      if (devEnabled() && Number.isFinite(n)) offset = n
+    } catch {}
+  }
+  return offset
+}
+
+export function setClockOffset(ms: number) {
+  offset = ms
+  try {
+    if (ms) localStorage.setItem(OFFSET_KEY, String(ms))
+    else localStorage.removeItem(OFFSET_KEY)
+  } catch {}
+}
+
+/** The current moment as the app sees it. */
+export const now = () => new Date(Date.now() + clockOffset())
+
+export const today = () => toISO(now())
 
 export function addDays(s: string, n: number): string {
   const d = parseISO(s)
@@ -39,15 +72,15 @@ export function weekNumber(weekStart: string): number {
 }
 
 export const formatLong = (s: string) =>
-  parseISO(s).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
+  parseISO(s).toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
 
 export const formatShort = (s: string) =>
-  parseISO(s).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+  parseISO(s).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
 
 export function formatRange(start: string, end: string): string {
   const a = parseISO(start)
   const b = parseISO(end)
-  const md = (d: Date) => d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
+  const md = (d: Date) => d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })
   return a.getFullYear() === b.getFullYear()
     ? `${md(a)} – ${md(b)}, ${b.getFullYear()}`
     : `${md(a)}, ${a.getFullYear()} – ${md(b)}, ${b.getFullYear()}`

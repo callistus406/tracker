@@ -1,15 +1,17 @@
 // Spending helpers: display settings (currency, monthly budget), month maths and totals.
 import { parseISO, toISO } from './dates'
-import type { Category, Expense } from '@/types'
+import { CATEGORIES, type Category, type Expense } from '@/types'
 
 export interface SpendSettings {
   currency: string
   /** Monthly budget in major units; 0 means no budget. */
   budget: number
+  /** Monthly limit per category; a missing category has none. */
+  categories: Partial<Record<Category, number>>
 }
 
 export const CURRENCIES = ['USD', 'EUR', 'GBP', 'NGN', 'GHS', 'KES', 'ZAR', 'INR', 'CAD', 'AUD', 'JPY', 'CNY', 'BRL', 'MXN', 'AED'] as const
-export const DEFAULT_SPEND: SpendSettings = { currency: 'USD', budget: 0 }
+export const DEFAULT_SPEND: SpendSettings = { currency: 'USD', budget: 0, categories: {} }
 const KEY = 'tt-spend-v1'
 
 export function loadSpend(): SpendSettings {
@@ -18,6 +20,9 @@ export function loadSpend(): SpendSettings {
     return {
       currency: typeof s.currency === 'string' ? s.currency : DEFAULT_SPEND.currency,
       budget: Number.isFinite(s.budget) && s.budget > 0 ? s.budget : 0,
+      categories: Object.fromEntries(
+        CATEGORIES.map((c) => [c.id, s.categories?.[c.id]] as const).filter(([, v]) => Number.isFinite(v) && v > 0),
+      ),
     }
   } catch {
     return DEFAULT_SPEND
@@ -54,10 +59,10 @@ export function addMonths(key: string, n: number): string {
 }
 
 export const formatMonth = (key: string) =>
-  parseISO(`${key}-01`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
+  parseISO(`${key}-01`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
 
 export const formatDay = (iso: string) =>
-  parseISO(iso).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  parseISO(iso).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })
 
 export const sumOf = (items: Pick<Expense, 'amount'>[]) => Math.round(items.reduce((n, e) => n + e.amount, 0) * 100) / 100
 
@@ -81,3 +86,11 @@ export function byDay(items: Expense[]): { date: string; items: Expense[]; total
 
 export const csvOf = (items: Expense[]) =>
   ['date,category,note,amount', ...items.map((e) => [e.date, e.category, `"${e.note.replace(/"/g, '""')}"`, e.amount.toFixed(2)].join(','))].join('\n') + '\n'
+
+/** Total per month for the `count` months ending at `last` (oldest first). */
+export function monthlyTotals(items: Expense[], last: string, count: number): { month: string; total: number }[] {
+  const months = Array.from({ length: count }, (_, i) => addMonths(last, i - count + 1))
+  const sums = new Map<string, number>()
+  for (const e of items) sums.set(monthKey(e.date), (sums.get(monthKey(e.date)) ?? 0) + e.amount)
+  return months.map((month) => ({ month, total: Math.round((sums.get(month) ?? 0) * 100) / 100 }))
+}

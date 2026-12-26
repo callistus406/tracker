@@ -1,14 +1,52 @@
 # Target Tracker
 
-Personal daily & weekly target tracker. A Next.js (React, TypeScript, Tailwind) app that works offline from **on-device** storage and can optionally sync to **MongoDB**, protected by a single passcode.
+Personal daily & weekly target tracker with an expense log. A Next.js (React, TypeScript, Tailwind) installable PWA that works offline from **on-device** storage and can optionally sync to **MongoDB**, protected by a single passcode.
+
+## Features
+- **Daily targets** — one list per calendar day, with an optional reminder time.
+- **Weekly targets** — one list per Monday–Sunday week.
+- **Status** — each target is *Not started*, *In progress* or *Completed*; progress and percentages roll up per day/week.
+- **Quick add** — type `gym tomorrow 6pm #health` and the day, reminder time and tag are filled in.
+- **Tags and subtasks** — tags with a filter; subtasks inside a target drive its status (all done = completed).
+- **Durations and timers** — give a target a planned duration (15m, 30m, 45m, 1h, 1.5h or any number of minutes). *Start timer* counts it down; when time is up you get a notification, a sound and a *Mark done* button, and the time is added to the target's focus total. Copy over, templates and recurring targets keep the duration.
+- **Recurring** — daily/weekday/weekly/monthly targets and expenses that appear on their own (**Settings → Recurring**, or choose *Repeat* when adding).
+- **Carry over** — mark a target to move itself to today if it is still open after its day. *Copy over* stays manual.
+- **Templates** — save a day as a template and add it to any day.
+- **Weekly goals** — a daily target can count toward a weekly target, which shows "3/5 daily done".
+- **Expenses** — amount, category, note and date; monthly totals, category breakdown, monthly and per-category budgets, 6-month chart, monthly repeating expenses, CSV export.
+- **History** — browse past days and weeks, with streaks (current and best), a 14-day chart and a 12-week heat-map.
+- **XP, levels and badges** — finishing things earns XP; 18 badges (streaks, perfect days, focus time, budget months…); worked out from your data, so every device agrees. See **Progress**.
+- **Streaks with a rest day** — one rest day a week keeps a streak alive without counting toward it.
+- **Focus timer** — start 25 or 50 minutes on a target; the time is logged on it and charted in the weekly review.
+- **Dashboard** — level and streak, "your focus for today" (3 picks), a one-tap mood check-in, a weekly intention, and "on this day" a month and a year ago.
+- **Learn** — workplace phrases and vocabulary for an executive, marketer, product manager or engineer (8 phrases and 8 words each, in [src/lib/vocab.ts](src/lib/vocab.ts)): a phrase and word of the day, flashcard practice with spaced repetition, and a searchable list. A phrase of the day can show on the dashboard.
+- **Insights and year in review** — plain statistics (best weekday, checklist effect, mood vs completion…) and a shareable yearly summary.
+- **Feel** — confetti, a short sound and a vibration when you finish things; accent colours. All optional, per device.
+- **Weekly review** — what got done, what slipped (move it to next week in one tap), spending vs the week before, and a place to plan next week.
+- **Search** — across every day, week and expense; `#tag` searches tags.
+- **Reminders** — morning, evening, weekly and expense nudges as notifications, plus an `.ics` calendar export for alerts that always fire. With push set up they also arrive while the app is closed.
+- **Backup & restore** — JSON export/import.
+- **Offline-first PWA** — installable, works with no connection.
 
 ## Develop
 
 ```bash
 npm install
-cp .env.example .env.local   # then fill in the values
+cp .env.example .env.local   # then fill in the values (optional: the app runs without sync)
 npm run dev                  # http://localhost:3000
+npm run build && npm start   # production build
 ```
+
+`npm test` runs the unit tests (Vitest); `npm run build` also type-checks. There is no linter.
+
+> This repo uses a Next.js version with breaking changes. See [AGENTS.md](AGENTS.md) and read `node_modules/next/dist/docs/` before changing framework-level code.
+
+## Developer tools
+Hidden by default. Open **Settings** and tap the title seven times within three seconds; tap seven times again to hide them. They only affect the device you are on.
+- **Time travel** — pretend it is another date and time (set it, or step ±1 day / +1 week). It changes "today" for targets, streaks, recurring items, reminders and the greeting; saved edits are still stamped with the real time. An orange pill on every screen shows it is on and resets it.
+- **Test data** — fills up to a year before today with targets, checklists, expenses, moods, rest days, weekly targets, recurring rules and a template. It is the same every time, tells a story (Tuesdays go well, Fridays do not), and **Remove test data** deletes exactly what it added. Loading is disabled while sync is connected, so test data cannot reach your real database.
+- **Inspect** — items per kind, deletion records, data size and browser storage, sync state, how many changes are not uploaded yet, and "Upload everything again".
+- **Erase all data on this device** — two taps.
 
 ## Sync setup
 | Variable | Value |
@@ -16,6 +54,19 @@ npm run dev                  # http://localhost:3000
 | `MONGODB_URI` | Atlas connection string with your database user and password (URL-encode special characters in the password) |
 | `MONGODB_DB` | Optional database name, default `target_tracker` |
 | `APP_PASSCODE` | A long random passcode, at least 12 characters. There is no rate limiting, so do not use a guessable one |
+
+### Notifications while the app is closed (optional)
+Needs sync (above) plus these variables. Without them the Settings toggle reports that push is not set up.
+
+| Variable | Value |
+| --- | --- |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | A key pair from `npx web-push generate-vapid-keys` |
+| `VAPID_SUBJECT` | A contact for the push services: `mailto:you@example.com` or an `https://` URL |
+| `CRON_SECRET` | A random secret of at least 12 characters |
+
+Something must call `GET` or `POST /api/push/send/` **every minute** with `Authorization: Bearer <CRON_SECRET>`: Vercel Cron (plan limits apply), GitHub Actions, cron-job.org or similar. Then turn on **Settings → Reminders → When the app is closed** on each device. The server reads reminder settings and the time zone from the device, decides what is due from the synced data, and sends each reminder once.
+
+**Timers too.** When you start a timer on a target, the app tells the server when it ends; the same every-minute job then sends "Time’s up" even if the app is closed, so the alert can be up to a minute late. Stopping or finishing the timer cancels it. With push off, the alert only appears while the app is open.
 
 In Atlas, add the server's IP address under **Network Access**. Then open the app, go to **Settings → Sync** and enter the passcode once on each device. Without these variables the app still runs, on-device only.
 
@@ -25,13 +76,67 @@ In Atlas, add the server's IP address under **Network Access**. Then open the ap
 ## Your data
 - Saved on the device first. With sync connected it is also stored in your MongoDB; otherwise it never leaves the phone.
 - When two devices change the same item, the newer edit wins.
-- Reminder, currency, budget and theme settings are per device and are not synced.
+- Reminder, currency, budget (including per-category) and theme settings are per device and are not synced.
+- Targets, expenses, recurring rules and templates are synced and included in backups.
 - Use **Settings → Backup & restore** to save or restore a JSON backup.
 - Daily and weekly targets are kept separately; nothing carries over between days/weeks unless you tap *Copy over* or *Move to…*.
 
+## Architecture
+
+### Pages
+All pages are static client-rendered screens under [src/app/(app)](src/app/(app)): `/` (dashboard), `/daily`, `/weekly`, `/expenses`, `/history`, `/search`, `/review`, `/recurring`, `/settings`. The only server code is `POST /api/sync` and the push endpoints `GET`/`POST /api/push` and `GET`/`POST /api/push/send`. [next.config.ts](next.config.ts) sets `trailingSlash: true`.
+
+### Data model ([src/types.ts](src/types.ts))
+| Type | Key fields |
+| --- | --- |
+| `DailyTarget` | `_id`, `title`, `description`, `status`, `date` (`YYYY-MM-DD`), `remindAt?` (`HH:MM`), `tags?`, `subtasks?`, `movedFrom?`, `carry?`, `goalId?` (a weekly target), `ruleId?`, `createdAt`, `updatedAt` |
+| `WeeklyTarget` | same shared fields, with `weekStartDate` / `weekEndDate` (Monday–Sunday) instead of `date` |
+| `Expense` | `_id`, `amount` (major units, ≤ 2 decimals), `category`, `note`, `date`, `ruleId?`, timestamps |
+| `Rule` | A recurring target or expense: `what`, `title`, `repeat` (`daily`/`weekdays`/`weekly`+weekday/`monthly`+day), `startDate`, `endDate?`, plus `remindAt`/`tags` or `amount`/`category` |
+| `Template` | `name` and `items[]` (title, description, tags, remindAt) |
+| `Mark` | One small note per day or week with the id `type:key`: `rest:<date>`, `mood:<date>` (1–5) or `intention:<Monday>` (text). Targets also carry `focusMin` (minutes of focus time). |
+
+Recurring items get the fixed id `ruleId:date` and a fixed `updatedAt` at that day's start. Two devices (or the push server) that both create one therefore produce the identical record, and deleting one leaves a deletion record that stops it coming back.
+
+Dates are local-time calendar-day strings ([src/lib/dates.ts](src/lib/dates.ts)); weeks start on Monday; months are `YYYY-MM` keys ([src/lib/spend.ts](src/lib/spend.ts)).
+
+### On-device storage
+[src/lib/api.ts](src/lib/api.ts) is the data layer: every read and write goes to `localStorage`, then fires a change event so views re-render (hooks in `useTargets.ts`, `useExpenses.ts`, `useSyncVersion.ts`). Deleted items are kept as tombstones so deletions sync.
+
+| localStorage key | Contents | Synced |
+| --- | --- | --- |
+| `tt-data-v1` | targets, expenses, rules, templates, marks | yes |
+| `tt-passcode`, `tt-synced`, `tt-last-sync` | sync credentials and bookkeeping | no |
+| `tt-reminders-v1`, `tt-fired-v1` | reminder settings and today's fired reminders | no |
+| `tt-spend-v1` | currency, monthly and per-category budgets | no |
+| `tt-last-backup` | time of the last JSON backup | no |
+| `tt-feel`, `tt-accent` | sound/vibration/confetti choices and accent colour | no |
+| `tt-focus` | the running focus session | no |
+| `tt-game` | the highest level and badges already announced | no |
+| `tt-learn-role`, `tt-learn-progress` | chosen role and each card's box and due date | no |
+
+### Sync ([src/lib/sync.ts](src/lib/sync.ts), [src/app/api/sync/route.ts](src/app/api/sync/route.ts))
+1. The client collects local records whose `updatedAt` differs from the version the server is known to have (`tt-synced`) and POSTs them in batches of 500 to `/api/sync/` with `Authorization: Bearer <passcode>`.
+2. The server checks the passcode in constant time, validates and cleans every record ([src/lib/records.ts](src/lib/records.ts)), upserts each into the MongoDB `records` collection and returns **all** stored records.
+3. Conflict rule: per item, the record with the later `updatedAt` wins. The upsert is a single atomic pipeline update, so concurrent devices cannot clobber each other. On edit, `updatedAt` is forced to be later than the item's previous value, so an edit still wins when another device's clock runs ahead.
+4. The client applies newer remote records and fires an event so open views reload.
+
+Server limits: 4 MB body, 500 records per request. Responses: `401` wrong passcode, `503` sync not configured or database unreachable, `400`/`413` bad input.
+
+Sync runs from [SyncRunner](src/components/SyncRunner.tsx) and can be controlled in [SyncCard](src/components/SyncCard.tsx) under Settings.
+
+### Reminders ([src/lib/reminders.ts](src/lib/reminders.ts))
+Computed on-device by [ReminderRunner](src/components/ReminderRunner.tsx). Browsers only show notifications while the app is open or alive in the background; an `.ics` export covers alerts that must always fire. Reminders more than a short time overdue are skipped and the target simply shows as overdue.
+
+### Offline / PWA
+[public/sw.js](public/sw.js) pre-caches every page and the `/_next/static` assets they reference, so every screen works offline after the first load. **Bump `VERSION` in `sw.js` when shipping an update** so old caches are dropped. [PwaSupport](src/components/PwaSupport.tsx) registers it (production only); [src/app/manifest.ts](src/app/manifest.ts) defines the install manifest.
+
+## Rebuilding this app
+[docs/REPLICATION.md](docs/REPLICATION.md) is a spec for an AI agent or developer to recreate the app: build order, data-layer and sync rules, screen behaviour, reminder logic, design tokens, service worker and a verification checklist.
+
 ## Layout
-- `src/app` — pages (`/`, `/daily`, `/weekly`, `/history`) and the manifest
-- `src/lib/api.ts` — the on-device data layer (targets, summaries, backup)
-- `src/lib/sync.ts`, `src/app/api/sync` — device ⇄ MongoDB sync
-- `src/components`, `src/lib` — UI and helpers
+- `src/app` — pages, manifest, `api/sync` and `api/push` routes
+- `src/components` — UI (`*View` per screen, plus forms, nav, toast, runners for sync and reminders)
+- `src/lib` — data layer, dates, record validation, reminders, spend helpers, hooks
+- `src/lib/server/mongo.ts` — pooled MongoDB client (server only)
 - `public/sw.js` — offline-first service worker

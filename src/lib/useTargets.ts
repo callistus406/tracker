@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TargetInput, UpdateInput } from './api'
+import { byOrder, placeAt } from './order'
 import { useSyncVersion } from './useSyncVersion'
 import type { Status, Target } from '@/types'
 
@@ -47,7 +48,7 @@ export function useTargets<T extends Target>(adapter: Adapter<T>, key: string) {
   const edit = async (id: string, v: UpdateInput) => {
     const updated = await adapter.update(id, v)
     setItems((xs) =>
-      v.period && v.period !== key ? xs.filter((x) => x._id !== id) : xs.map((x) => (x._id === id ? { ...x, ...updated } : x)),
+      v.period && v.period !== key ? xs.filter((x) => x._id !== id) : xs.map((x) => (x._id === id ? updated : x)),
     )
   }
 
@@ -63,8 +64,25 @@ export function useTargets<T extends Target>(adapter: Adapter<T>, key: string) {
     }
   }
 
+  /** Moves a target one place up (-1) or down (+1) in this list. */
+  const reorder = async (id: string, dir: -1 | 1) => {
+    const i = items.findIndex((x) => x._id === id)
+    const j = i + dir
+    if (i < 0 || j < 0 || j >= items.length) return
+    const next = [...items]
+    ;[next[i], next[j]] = [next[j], next[i]]
+    const orders = placeAt(next, j)
+    setItems(next.map((x) => (orders.has(x._id) ? { ...x, order: orders.get(x._id) } : x)))
+    try {
+      await Promise.all([...orders].map(([oid, order]) => adapter.update(oid, { order })))
+    } catch (e) {
+      setError((e as Error).message)
+      load()
+    }
+  }
+
   const restore = (item: T) =>
-    setItems((xs) => (xs.some((x) => x._id === item._id) ? xs : [...xs, item].sort((a, b) => a.createdAt.localeCompare(b.createdAt))))
+    setItems((xs) => (xs.some((x) => x._id === item._id) ? xs : [...xs, item].sort(byOrder)))
 
   /** Hides the target now and deletes it for real after a few seconds unless undone. */
   const softDelete = (id: string) => {
@@ -100,7 +118,7 @@ export function useTargets<T extends Target>(adapter: Adapter<T>, key: string) {
     }
   }, [adapter, key])
 
-  return { items, loading, error, setError, reload: load, add, edit, setStatus, softDelete }
+  return { items, loading, error, setError, reload: load, add, edit, setStatus, softDelete, reorder }
 }
 
 export type TargetsApi<T extends Target> = ReturnType<typeof useTargets<T>>

@@ -25,6 +25,11 @@ let again = false
 let error: string | null = null
 
 const passcode = () => localStorage.getItem(PASS_KEY)
+/** The header for server requests, or null when this device is not connected. */
+export const authHeaders = (): Record<string, string> | null => {
+  const code = passcode()
+  return code ? { Authorization: `Bearer ${encodeURIComponent(code)}` } : null
+}
 export const syncStatus = (): SyncStatus => ({
   connected: !!passcode(),
   busy: !!running,
@@ -92,6 +97,18 @@ export function syncNow(): Promise<void> {
   })
   announce()
   return running
+}
+
+/** How many local records the server does not have yet. */
+export function pendingChanges(): number {
+  const sent = sentVersions()
+  return localRecords().filter((r) => sent[recordKey(r.kind, r.id)] !== r.updatedAt).length
+}
+
+/** Forgets what the server is known to have, then uploads everything again. */
+export function forceFullSync() {
+  localStorage.removeItem(SENT_KEY)
+  return syncNow()
 }
 
 export function connect(code: string) {

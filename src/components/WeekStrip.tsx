@@ -39,7 +39,7 @@ export function WeekStrip({
             }`}
           >
             <span className={date === now ? 'font-semibold text-accent' : 'text-muted'}>
-              {parseISO(date).toLocaleDateString('en-US', { weekday: 'short' })}
+              {parseISO(date).toLocaleDateString(undefined, { weekday: 'short' })}
             </span>
             <span className="text-base font-semibold">{parseISO(date).getDate()}</span>
             <span className="mt-1 h-1 w-6 overflow-hidden rounded-full bg-line">

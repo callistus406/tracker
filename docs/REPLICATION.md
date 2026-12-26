@@ -1,0 +1,317 @@
+# Replication guide
+
+A spec for an AI agent (or person) to rebuild Target Tracker from scratch. Read [README.md](../README.md) first for the overview, data model and sync protocol; this file adds build order, behaviour rules and design decisions. Where it says "see file X", X is the reference implementation.
+
+## 1. Stack and scaffolding
+- Next.js (App Router, `src/` dir, `@/*` → `src/*` alias), React 19, TypeScript, Tailwind CSS v4 (`@tailwindcss/postcss`), `mongodb` driver. Nothing else: no state library, no UI kit, no test runner, no ORM.
+- `next.config.ts`: `trailingSlash: true`. This Next.js version has breaking changes; read `node_modules/next/dist/docs/` before writing framework code.
+- Every screen is a `'use client'` component rendered from a static page. The only server code is `src/app/api/sync/route.ts`.
+- Env vars: `MONGODB_URI`, `MONGODB_DB` (default `target_tracker`), `APP_PASSCODE` (≥ 12 chars). All optional; without them the app is on-device only.
+
+## 2. Build order
+1. `src/types.ts` – `Status`, `STATUS_LABEL`, `STATUSES`, `DailyTarget`, `WeeklyTarget`, `Summary`, `CATEGORIES` (food, transport, bills, shopping, health, fun, other), `Expense`.
+2. `src/lib/dates.ts` – local-time `YYYY-MM-DD` helpers: `toISO`, `parseISO`, `isValidISO`, `today`, `addDays`, `weekStartOf` (Monday), `weekEndOf`, `weekNumber` (ISO), `formatLong/Short/Range`. Never use UTC for calendar days.
+3. `src/lib/records.ts` – `Kind` (`daily|weekly|expenses`), `SyncRecord`, `recordKey`, and `cleanItem`/`cleanRecord`: whitelist fields, clamp lengths, normalise timestamps to ISO, reject bad dates, force `weekEndDate = weekStart + 6`. Used for backups, sync requests **and** sync responses (all untrusted).
+4. `src/lib/api.ts` – the data layer (section 3).
+5. Hooks: `useTargets` (load, add/edit/optimistic status/delete-with-undo), `useExpenses`, `useSyncVersion` (bumps when sync pulls changes so views reload).
+6. UI: `globals.css` tokens, root layout, `(app)` layout with `Nav`, then screens (section 5).
+7. `lib/sync.ts` + `SyncRunner` + `api/sync/route.ts` + `lib/server/mongo.ts`.
+8. `lib/reminders.ts` + `ReminderRunner`; `lib/spend.ts`; backup card; sync card.
+9. PWA: `manifest.ts`, `public/sw.js`, `PwaSupport` (register SW in production only, install button), icons.
+
+## 3. Data layer rules ([src/lib/api.ts](../src/lib/api.ts))
+- One `localStorage` key `tt-data-v1` holds `{ daily[], weekly[], expenses[], deleted{} }`. Read-modify-write the whole object each time; every public method is `async` (so a network backend could replace it) and throws `Error` with a user-facing message.
+- After each write dispatch `window` event `tt-changed`; hooks, `SyncRunner` listen to it. Writes fail loudly if storage is full.
+- IDs are `crypto.randomUUID()`. `createdAt`/`updatedAt` are ISO strings.
+- **`stamp(prev)`** = `max(now, prev + 1ms)`. Used on every update/delete so an edit always sorts after the previous version even if another device's clock is ahead.
+- **Delete** removes the item and writes a tombstone `deleted["kind:id"] = {kind,id,at}`; tombstones sync as `data: null` records so deletes don't resurrect.
+- Validation: title 1–200 chars, description ≤ 1000, status ∈ enum, `remindAt` matches `HH:MM` 24h, weekly period must be a Monday, expense amount > 0 and ≤ 1e9 (rounded to 2 decimals), expense note ≤ 200, category in enum.
+- Targets are updated/moved by changing `date` / `weekStartDate` (`weekEndDate` follows).
+- `api.history.daily(from?, to?)` / `.weekly()` return `Summary[]` per period, newest first; `percent` = completed/total rounded to 1 decimal.
+- **Backup**: `{app:'target-tracker', version:1, exportedAt, daily, weekly, expenses}`. Import validates with `cleanItem`, merges by id (backup wins), re-stamps items as new edits and clears matching tombstones, so sync keeps restored items.
+- **Sync apply**: for each remote record newer than the local copy (string compare of ISO `updatedAt`), replace/remove the item and update tombstones; write with `notify:false` and let `sync.ts` fire its own event.
+- Call `navigator.storage.persist()` once to avoid eviction.
+
+## 4. Sync behaviour ([src/lib/sync.ts](../src/lib/sync.ts), [SyncRunner](../src/components/SyncRunner.tsx))
+- Passcode stored in `localStorage['tt-passcode']`; sent as `Authorization: Bearer ${encodeURIComponent(code)}`. Server compares SHA-256 digests with `timingSafeEqual` against `encodeURIComponent(APP_PASSCODE)`.
+- `tt-synced` is a map `recordKey → updatedAt` of what the server returned last time; only records differing from it are uploaded (batches of 500; always at least one request so remote changes arrive).
+- Single-flight: calls during a run set an `again` flag and trigger one more pass. Status (`connected/busy/last/error`) is broadcast with event `tt-sync-status`; pulled changes with `tt-pulled`.
+- Triggers: on app open, 1 s after any `tt-changed`, on `online`, when the tab becomes visible, and every 60 s while visible.
+- Server upsert is one `bulkWrite` of `updateOne` with an aggregation-pipeline update: `$replaceWith` the new doc only if `$gt: [incoming.updatedAt, existing.updatedAt ?? '']`, else keep `$$ROOT`; `upsert: true`, `ordered: false`. `_id` = `kind:id`. Response is the entire collection (no `_id`). Mongo client is cached on `globalThis` (dev hot reload) and reset on connect failure.
+- Errors: 503 when passcode unset/short or DB down, 401 wrong passcode, 413 > 4 MB, 400 malformed or any record fails `cleanRecord`. Never leak internals; log server-side.
+
+## 5. Screens and UX behaviour
+Layout: sidebar (`md:` and up, w-60, includes Settings and install button) vs. bottom tab bar on mobile; content is `max-w-3xl`, padded for `env(safe-area-inset-bottom)`. Routes: `/` Dashboard, `/daily`, `/weekly`, `/expenses`, `/history`, `/settings`.
+
+- **Daily / Weekly** share `TargetsPage`. The period comes from `?date=` (daily) or `?week=` (weekly) and navigation uses `history.pushState` (instant, no network). Shows heading, `PeriodNav` (prev / next / "Today" or "This week" / native date picker), a `WeekStrip` of per-day completion for daily, `ProgressCard`, filter pills (All / To do / Done), a quick-add input ("Add a target…") and an add/edit form (`TargetForm`: title, note, 3-way status radio, daily-only reminder time, and a period picker to place the target on another day/week).
+  - Item actions: tap checkbox to complete, start (→ in progress), edit, "Move to tomorrow / next week", delete with a 5 s **Undo** toast (delete is hidden optimistically, committed after the timer).
+  - **Copy over**: offered when the previous period has unfinished targets; copies those not already present (title match, case-insensitive). Nothing ever carries over automatically.
+  - Horizontal swipe changes day/week. Overdue chip for today's targets whose `remindAt` has passed (re-render each minute).
+- **Dashboard**: a card each for today and this week (percent, bar, open targets with quick check-off, link in), expenses-this-month summary vs budget, and nudges (no backup yet / sync status / reminders off).
+- **History**: Daily/Weekly tabs; stats (daily: day streak where a day still in progress doesn't break it, last-7-days %, completed; weekly: weeks fully done, last-4-weeks %, completed); list of periods with progress bars linking to that period.
+- **Expenses**: month navigator, inline add form (amount, category chips, note, date; the last category is remembered in `tt-last-category`), totals, budget bar, per-category breakdown that doubles as a filter, entries grouped by day with day totals, edit/delete, CSV export (`date,category,note,amount`).
+- **Settings**: Reminders (4 slots with on/off + time, notification permission, calendar export), Spending (currency from a fixed list of 15, monthly budget), Appearance (System/Light/Dark stored in `tt-theme`), Backup & restore card, Sync card (passcode connect/disconnect, last sync, error).
+- `Toast` provider offers `toast(msg, {ms, action})`; all errors surface as toasts or inline `text-danger`.
+
+## 6. Reminders ([src/lib/reminders.ts](../src/lib/reminders.ts))
+- Slots: morning 08:00, evening 20:00, weekly (Sunday) 18:00, expenses 21:00, all off by default. Per-target reminders use the target's `remindAt`.
+- `dueReminders(now)` is a pure function over a snapshot: an item is due once `now ≥ time` and no more than 180 min late. Evening fires only if open targets remain; expenses only if none logged today; weekly only on Sunday. Each has a stable id (`morning:<day>`, `t:<id>:<time>`, …).
+- `ReminderRunner` ticks every 20 s and on focus/visibility, skips ids in `tt-fired-v1` (reset daily), shows a system notification via the service worker/Notification API, falls back to a toast if visible, and un-marks the id if nobody could see it.
+- Calendar export builds an `.ics` (CRLF, escaped text, 10-minute events with a `VALARM` at start; daily/weekly slots repeat via `RRULE`, plus upcoming timed targets).
+
+## 7. Design system ([globals.css](../src/app/globals.css))
+- CSS variables `--page --surface --line --fg --muted --accent --accent-fg --accent-soft --warn --warn-soft --danger`, exposed to Tailwind via `@theme inline` as `bg-page`, `bg-surface`, `border-line`, `text-fg`, `text-muted`, `text-accent`, etc.
+- Light: page `#f6f7f9`, surface `#fff`, accent emerald `#047857`. Dark: page `#0b0f14`, surface `#141a21`, accent `#34d399`. Dark applies via `prefers-color-scheme` unless `data-theme="light|dark"` is set on `<html>`; an inline script in `<head>` applies the saved `tt-theme` before first paint.
+- Look: rounded-2xl bordered cards (`border-line bg-surface p-4`), `text-base` inputs (avoid iOS zoom), 2 px accent focus outline, `touch-action: manipulation`, reduced-motion respected, no horizontal overflow (`overflow-x: clip`). Status colours: not started = neutral `line`, in progress = `warn`, completed = `accent`.
+- Mobile first: `min-h-dvh`, `viewportFit: 'cover'`, `themeColor` per colour scheme, `appleWebApp` capable.
+
+## 8. PWA ([public/sw.js](../public/sw.js))
+- Pre-cache all page URLs (`/ /daily/ /weekly/ /history/ /settings/ /expenses/`) and the `/_next/static/...` URLs found in their HTML, plus manifest and icons. `skipWaiting` on install, `clients.claim` on activate, delete caches whose name ≠ `shell-<VERSION>`.
+- Fetch: GET same-origin only; navigations stale-while-revalidate (`ignoreSearch`, so `?date=` pages reuse the cached shell, falling back to `/`); `/_next/static/` and `/icons/` cache-first; everything else stale-while-revalidate. `/api/*` POSTs are never intercepted.
+- `notificationclick` focuses an open window and navigates to the notification's `data.url`, or opens one.
+- **Bump `VERSION` whenever a release changes cached assets.** Manifest: standalone, portrait, start `/`, icons 192/512 + maskable 512, shortcuts "Today" and "This week". Icons live in `public/icons` (`apple-touch-icon.png` too).
+
+## 9. localStorage keys (all prefixed `tt-`)
+`data-v1`, `passcode`, `synced`, `last-sync`, `reminders-v1`, `fired-v1`, `spend-v1`, `theme`, `last-backup`, `last-category`. Only `data-v1` is synced; the rest are per device.
+
+## 10. Verification checklist
+- Create/edit/move/delete (with undo) a daily and a weekly target; progress and week strip update immediately.
+- Reload offline (DevTools → Offline) on every route after one online visit.
+- Two browsers with the same passcode: edit the same item on both, newer wins; delete on one disappears on the other; restore a backup after deletion and confirm it survives sync.
+- Wrong passcode → 401 message; unset `APP_PASSCODE` → "Sync is not set up".
+- Reminders: set a time one minute ahead and confirm notification/toast, and that it doesn't fire twice.
+- Dark/light/system theme with no flash on reload; layouts at ~375 px and ≥ 1024 px with no horizontal scroll.
+- `npm run build` passes type-checking.
+
+---
+
+# Module reference
+
+Every source file, what it exports, and how it works. Paths are under `src/` unless noted. Sections 1–10 above explain the rules; this one is the file-by-file map.
+
+## Dependency map
+```
+types.ts ─┐
+dates.ts ─┼─> records.ts ─> api.ts ─┬─> sync.ts ──> SyncRunner / SyncCard / useSyncVersion
+          │                         ├─> useTargets / useExpenses ─> *View components
+          │                         └─> reminders.ts ─> ReminderRunner / SettingsView
+records.ts + server/mongo.ts ─> app/api/sync/route.ts
+```
+Events on `window` are the only cross-module bus: `tt-changed` (local write, from `api.ts`), `tt-pulled` (sync brought in data, from `sync.ts`), `tt-sync-status` (sync busy/error/last changed, from `sync.ts`).
+
+## App shell (`app/`)
+| File | What it does |
+| --- | --- |
+| `app/layout.tsx` | Root layout. Exports `metadata` (title, Apple web-app capable, icons) and `viewport` (`viewportFit: cover`, per-scheme `themeColor`). Inline `<head>` script copies `localStorage['tt-theme']` to `<html data-theme>` before paint. Body wraps `children` in `ToastProvider` and mounts three invisible runners: `ServiceWorker`, `ReminderRunner`, `SyncRunner`. Imports `globals.css`. |
+| `app/(app)/layout.tsx` | Chrome for all screens: desktop sidebar (`Nav variant="sidebar"` + `InstallButton`), `<main>` (max-w-3xl, bottom padding for the tab bar), mobile bottom tabs (`Nav variant="tabs"`). |
+| `app/(app)/page.tsx`, `daily/`, `weekly/`, `expenses/`, `history/`, `settings/` | One-line pages rendering `DashboardView`, `DailyView`, `WeeklyView`, `ExpensesView`, `HistoryView`, `SettingsView`. Daily and weekly are wrapped in `<Suspense>` because they call `useSearchParams`. |
+| `app/api/sync/route.ts` | The only server endpoint, `POST` (see section 4). Helpers: `authorized` (SHA-256 + `timingSafeEqual`), `upsert` (atomic keep-newer pipeline), `fail`. |
+| `app/manifest.ts` | Static web manifest (`force-static`). |
+| `app/globals.css` | Tailwind import, colour tokens, theme overrides, base resets (section 7). |
+
+## Core library (`lib/`)
+| File | Exports | How it works |
+| --- | --- | --- |
+| `types.ts` | `Status`, `STATUS_LABEL`, `STATUSES`, `Target`, `DailyTarget`, `WeeklyTarget`, `Summary`, `CATEGORIES`, `Category`, `CATEGORY_LABEL`, `Expense` | Pure types/constants. `STATUSES` is derived from `STATUS_LABEL` keys so the enum and labels cannot drift. |
+| `lib/dates.ts` | `toISO`, `parseISO`, `isValidISO`, `today`, `addDays`, `weekStartOf`, `weekEndOf`, `currentWeekStart`, `weekNumber`, `formatLong/Short/Range` | Local-time calendar-day strings. `parseISO` builds a local `Date` (never `new Date('YYYY-MM-DD')`, which is UTC). `isValidISO` round-trips to reject `2026-02-31`. `weekStartOf` returns the Monday. `weekNumber` is ISO-8601 (Thursday decides the year). `formatRange` collapses shared month/year ("Dec 7 – 13, 2026"). |
+| `lib/records.ts` | `KINDS`, `Kind`, `Item`, `SyncRecord`, `recordKey`, `round2`, `isMonday`, `cleanItem`, `cleanRecord` | The trust boundary shared by browser and server. `cleanItem` rebuilds an object from whitelisted fields only (ids ≤ 100 chars, title ≤ 200, note ≤ 1000/200, bad category → `other`, missing `updatedAt` → `createdAt`, weekly end recomputed). `cleanRecord` additionally requires `data._id === id` and stamps `data.updatedAt` with the record's `updatedAt`; `data: null` is a delete. Returns `null` for anything unusable. |
+| `lib/api.ts` | `api` (`daily`, `weekly`, `expenses`, `history`), `CHANGED_EVENT`, `snapshot`, `exportData`, `importData`, `lastBackup`, `hasData`, `localRecords`, `applyRemote`, `requestPersistence`, types `TargetInput`, `UpdateInput`, `ExpenseInput`, `BackupInfo` | See section 3. `collection(c)` is one generic factory producing `list/create/update/remove` for both daily and weekly, parameterised by `field(c)` (`date` or `weekStartDate`). `summarize` groups by period, counts completed/in-progress, sorts keys descending. `readDB` is defensive (corrupt JSON → empty DB). |
+| `lib/sync.ts` | `syncNow`, `syncStatus`, `connect`, `disconnect`, `SYNCED_EVENT`, `STATUS_EVENT`, type `SyncStatus` | Client half of sync (section 4). `connect` stores the passcode, clears `tt-synced` (forces full re-upload) and syncs. `disconnect` removes passcode/synced/last-sync but keeps all data. After a response, if the passcode was changed/removed mid-flight the result is discarded. |
+| `lib/server/mongo.ts` | `records()`, type `RecordDoc` | Lazily connects (8 s server-selection timeout), caches the promise on `globalThis`, deletes the cache on failure so the next request retries. Collection `records` in `MONGODB_DB`. Server-only; never import from client code. |
+| `lib/reminders.ts` | `loadSettings`, `saveSettings`, `anyEnabled`, `dueReminders`, `wasFired`, `markFired`, `unmarkFired`, `permission`, `askPermission`, `notify`, `buildCalendar`, `DEFAULT_SETTINGS` | Section 6. `notify` prefers `registration.showNotification` (works on Android when the page is backgrounded) and falls back to `new Notification`; returns `false` if permission isn't granted so the caller can show a toast. `askPermission` is called inside a user gesture (form submit, toggle, button). |
+| `lib/spend.ts` | `CURRENCIES`, `DEFAULT_SPEND`, `loadSpend`, `saveSpend`, `money`, `monthKey`, `monthBounds`, `addMonths`, `formatMonth`, `formatDay`, `sumOf`, `byCategory`, `byDay`, `csvOf` | Settings in `tt-spend-v1`. `money` uses `Intl.NumberFormat` with a plain fallback for unknown currency codes. Month maths goes through local `Date`s. Sums are rounded to 2 decimals to avoid float drift. `byDay` relies on input already being newest-first. `csvOf` quotes notes and doubles embedded quotes. |
+| `lib/useTargets.ts` | `useTargets(adapter, key)`, types `Adapter`, `TargetsApi` | Loads one period via `adapter.list(key)`, reloading when `key` or the sync version changes; a `stale` flag drops out-of-order responses. Returns `{items, loading, error, setError, reload, add, edit, setStatus, softDelete}`. `add(v, period?)` only appends locally if the target landed in this period; `edit` with a different `period` removes it from the list; `setStatus` is optimistic with rollback; `softDelete(id)` hides the item, schedules the real delete in 5 s, and returns an `undo` function. A `pending` map hides soft-deleted ids from reloads, and unmount/period change flushes pending deletes immediately. |
+| `lib/useExpenses.ts` | `useExpenses(from, to)` | Same pattern as `useTargets` for a date range, keeping the list sorted newest-first. |
+| `lib/useSyncVersion.ts` | `useSyncVersion()` | Counter incremented on each `tt-pulled`; include it in effect deps to reload after a sync. |
+
+## Components (`components/`)
+**Screens (client components, one per route)**
+| File | Behaviour |
+| --- | --- |
+| `DashboardView` | Greeting by hour (<12 morning, <18 afternoon, else evening). Local `Card` component renders a period's percent, `ProgressBar`, up to 4 open targets with a complete-checkbox and "+ N more", empty/loading/error states, and a link in. Two cards (today from `useTargets(api.daily, today)`, this week) plus a Spending card (month total, optional budget bar, "N left/over", today's spend). Banners: back-up reminder (not connected to sync, has data, last backup > 14 days or never; links `/settings#backup`) and a dismissible "Get reminders" nudge (no reminder enabled and `tt-nudge-reminders` unset). Mobile shows a Settings icon in the header (Settings isn't a tab). |
+| `DailyView` | Reads `?date=` (validated; default today). `go(d)` uses `history.pushState` (omits the param for today). Fetches per-day totals for the visible week via `api.history.daily(weekStart, weekEnd)` (re-run when the list length or sync version changes) and overlays live numbers for the open day. Passes heading, `PeriodNav`, `WeekStrip` into `TargetsPage`. |
+| `WeeklyView` | Reads `?week=`; any date is snapped to its Monday. Heading shows ISO week number and range. Steps by 7 days. No strip. |
+| `TargetsPage` | The shared list screen (generic over target type). State: open form, filter (`all|todo|done`), quick-add text. Features: error banner with Retry; `ProgressCard`; **Copy over** banner computed from the previous period's unfinished targets minus title matches; quick-add input (Enter adds; sliders button opens the full form prefilled with the typed title); filter pills with counts; loading skeleton / empty state / filtered-empty message; list of `TargetItem`; `TargetForm` modal. Actions: `save` (create in chosen period or edit, toast if it moved), `move` to next day/week, `remove` (soft delete + Undo toast), toggle (vibrates 12 ms when completing). Swipe: horizontal travel > 90 px with vertical < 50 px steps the period (ignored while the form is open). Re-renders every minute so overdue chips update; a reminder is overdue when `isToday`, not completed and `remindAt < now HH:MM`. |
+| `HistoryView` | Tabs Daily/Weekly; loads `api.history[tab]()` (reload on sync); `stats()` computes the three summary tiles (section 5); list items link to `/daily?date=…` or `/weekly?week=…`. |
+| `ExpensesView` | Month state (`YYYY-MM`) with `PeriodNav`; `useExpenses(from,to)`. Summary card (total, budget bar that turns `bg-danger` when over, average per day = total ÷ days elapsed, 0 for future months). Inline add form (amount, date, `CategoryChips`, note); the chosen category persists in `tt-last-category`; adding to another month shows a toast. Category list is sorted by total, shows % of month and bars scaled to the top category, and clicking toggles a filter. Day groups with totals; each row opens `ExpenseForm`. "Export all as CSV" downloads every expense (not just the month). |
+| `SettingsView` | Reminder slots (`Switch` + time input; enabling the first one requests notification permission), permission state messages (unsupported / denied with Chrome instructions / default with an Allow button), "Send a test" and "Add to Google Calendar" (`.ics` download), currency select and budget field (digits only, ≤ 2 decimals, saved on every change), theme segmented control (`applyTheme` sets/removes `data-theme` and `tt-theme`), then `SyncCard` and `BackupCard`. Section ids `rem`, `spending`, `backup`, `sync` are deep-link targets. |
+
+**Building blocks**
+| File | Behaviour |
+| --- | --- |
+| `Nav` | `NAV` array of 6 entries; Settings is `sidebarOnly`. Active = exact match for `/`, prefix match otherwise. Sidebar variant: labelled rows. Tabs variant: fixed bottom bar, 5 columns, 56 px min height, hidden at `md:`. |
+| `PeriodNav` | Prev / Next / "current" (disabled when already current) buttons plus a calendar button that calls `showPicker()` on a visually hidden `<input type="date">`. Reused for days, weeks and months. |
+| `WeekStrip` | 7 tab buttons (weekday, day number, mini progress bar, `done/total` or –); today's weekday label is accent-coloured; selected day has accent border. |
+| `TargetItem` | One row: `TargetCheck`, title/note (click to edit; completed = muted strikethrough), chips (In progress, Start, reminder time with "· overdue"), and an overflow menu (Edit, move label, Delete). The menu closes on outside pointer/Escape and opens upward when < 220 px remain below the button. |
+| `TargetCheck` | 24 px circle button: empty, in-progress (warn ring + dot), or filled accent with a check; `aria-pressed`. |
+| `TargetForm` | Bottom-sheet on mobile / centred dialog on `sm:`. Fields: title (≤ 200), note (≤ 1000), `StatusControl`, date (for weeks: "pick any date", shows "Week N · range", warns "will move out of this day/week" if the period differs), reminder time (daily only, with Clear). Escape or backdrop click closes; focus goes to title; submit calls `askPermission()` when a reminder is set; errors shown inline. |
+| `StatusControl` | Three-option radiogroup with per-status active colours. |
+| `Progress` | `summarize(items)` (total, completed, inProgress, notStarted, remaining, percent to 1 decimal), `ProgressBar` (accessible `progressbar`), `ProgressCard` (percent plus counts). |
+| `ExpenseForm` | Edit-only modal for an expense (amount, `CategoryChips`, note, date, Delete). Exports `parseAmount` (accepts `12`, `12.5`, `12,50`; else `NaN`) and `CategoryChips`. |
+| `Toast` | `ToastProvider` + `useToast()` → `toast(message, {ms?, action?})`. One toast at a time (a new one replaces the previous), default 5 s, `aria-live=polite`, positioned above the tab bar on mobile. Messages may contain `\n`. |
+| `BackupCard` | "Save backup" (downloads `target-tracker-backup-<date>.json`, updates last-backup time) and "Restore from file" (hidden file input → `importData`; error shown inline). |
+| `SyncCard` | Reads `syncStatus()` and re-reads on `tt-sync-status`. Disconnected: password field + Connect. Connected: last-synced time or "Syncing…", "Sync now", "Disconnect"; shows `error` if any. |
+| `SyncRunner` | Invisible; sync triggers listed in section 4. |
+| `ReminderRunner` | Invisible; polling and fired-tracking described in section 6. Multiple reminders that miss notification are merged into one 8 s toast. |
+| `PwaSupport` | `ServiceWorker` (calls `requestPersistence()`, registers `/sw.js` after `load`, production only) and `InstallButton` (captures `beforeinstallprompt`, hides after `appinstalled` or choice). |
+| `Icons` | Inline 24×24 stroke SVGs (`IconHome`, `IconDay`, `IconWeek`, `IconHistory`, `IconCheck`, `IconMore`, `IconLeft`, `IconRight`, `IconPlus`, `IconBell`, `IconSliders`, `IconWallet`, `IconDownload`) built on one `Icon` wrapper (`currentColor`, round caps, `aria-hidden`). No icon library. |
+
+## Static assets
+`public/sw.js` (section 8) and `public/icons/{icon-192,icon-512,maskable-512,apple-touch-icon}.png`. The app mark is not defined anywhere else; any square icon works, the maskable one needs ~10 % safe-zone padding.
+
+---
+
+# Later additions
+
+These extend the sections above. Where they conflict with an earlier statement, this section is current.
+
+## Data model changes
+- **Record kinds** are now `daily`, `weekly`, `expenses`, `rules`, `templates` (`KINDS` in `lib/records.ts`). `tt-data-v1` also holds `rules[]` and `templates[]`. Backups are `version: 2` and include both; older version-1 files still import.
+- **Targets** gain `tags` (lower-case, ≤ 8, ≤ 24 chars), `subtasks` (`{id,title,done}`, ≤ 30), `movedFrom` (set when `period` changes). Daily targets also gain `carry`, `goalId` (a weekly target id) and `ruleId`. Expenses gain `ruleId`.
+- **Status follows the checklist** (`statusFromSubtasks` in `api.ts`) when subtasks change and no explicit status is given: all done → completed; some done → in progress; none done → not started if it had been completed.
+- `cleanItem` validates every new field and drops unusable ones; a rule with a bad repeat (weekly without a 0–6 day, monthly without a 1–31 day) or an expense rule without a positive amount is rejected.
+
+## Recurring items and carry-over (`lib/recurrence.ts`, `api.ts`)
+- `occursOn(rule, date)` is pure; monthly rules fall on the last day of short months. `instances(rule, from, to, skip)` returns the items a rule produces, each with `_id = ruleId:date` and `createdAt = updatedAt = <date>T00:00:00.000Z`.
+- `prepareDay(date)` runs inside `api.daily.list(date)` (and `api.expenses.list` for today) for today and later days only: `rollOver` first (open `carry` targets from earlier days move to today, setting `movedFrom`), then `materialize`, which adds missing instances and skips any id that exists or has a deletion record. It writes with `notify:false`; the sync interval uploads the result. `ensureToday()` is called every 20 s by `ReminderRunner` so reminders for recurring targets exist even if no list is open.
+- Past days are never generated, so browsing history cannot invent records.
+- Creating a target with *Repeat* adds the target for the chosen day and a rule starting the next day (so the first one is not duplicated). Same for *Repeat every month* on an expense.
+
+## New pure modules (safe to import from the server)
+| File | Purpose |
+| --- | --- |
+| `lib/recurrence.ts` | `occursOn`, `instances`, `describeRepeat`, `repeatFor`, `weekdayName`, `instanceId` |
+| `lib/quick.ts` | `parseQuick(text, today)` → `{title, date?, remindAt?, tags}`. Understands `today/tonight`, `tomorrow/tmrw`, `next week`, `in N days`, weekday names (next occurrence after today), `at 5pm`, `5:30pm`, `17:30`, `at 9`, and `#tags`. If nothing is left for the title it returns the whole input unchanged. |
+| `lib/reminderRules.ts` | `computeDue(settings, data, localTime)`, `normalizeSettings`, `DEFAULT_SETTINGS`, `WINDOW_MIN`. `reminders.ts` is now a thin browser wrapper (storage, fired list, notifications, `.ics`). The weekly reminder opens `/review/`. |
+
+## New API surface (`lib/api.ts`)
+`api.rules` (`list/create/update/remove`; `create` and `update` validate through `cleanItem('rules', …)` and materialize today immediately), `api.templates` (`list`, `saveFrom(name, date)`, `apply(id, date)` which skips titles already on the day, `remove`), `api.search(q)` (case-insensitive over title, note, tags, checklist steps, expense note/category/amount; `#tag` matches tags only; 100 per group, newest first), `api.goalProgress(weekStart)` (`goalId → {done,total}`), `ensureToday()`. `useTargets.edit` now replaces the item with the saved one so removed fields (like an emptied checklist) disappear.
+
+## New screens and components
+| Route / file | Behaviour |
+| --- | --- |
+| `/search` · `SearchView` | Debounced (150 ms) search box; results grouped as daily, weekly, expenses, each linking to its day (`/daily?date=`), week (`/weekly?week=`) or month (`/expenses?month=YYYY-MM`). |
+| `/review` · `ReviewView` | `?week=` (default this week). Weekly and daily completion cards, 7-bar daily chart, *What slipped* (unfinished weekly targets with "Move N to next week", unfinished daily list), spending vs the previous week, and a one-target-per-line box that creates next week's weekly targets. |
+| `/recurring` · `RecurringView` | List of rules with Edit and Stop (stopping keeps items already created) and a form: type (target/expense), title or note, tags, reminder time or amount and category, repeat (every day / weekday / week + weekday / month + day), start, optional end. |
+| `TemplatesDialog` | Opened from the daily page. Applies a template to the open day or saves that day's targets under a name. |
+| `Charts` | `BarChart` (CSS bars with `role=img` and a text summary, optional fixed `max`, danger colour for `over`) and `Heatmap` (weeks as columns, Monday on top, cell colour mixes `--accent` into `--line`). |
+| `TargetForm` additions | Tags, checklist editor, "Counts toward" (the week's weekly targets), "Carry over if unfinished", and, for new daily targets, *Repeat*. |
+| `TargetItem` additions | Inline checklist with tick boxes, step count, `#tag` chips, meta chips (goal, "↻ repeats", "carries over", weekly "n/m daily done"), "moved from <date>". |
+| `TargetsPage` additions | Quick-add runs `parseQuick`; tag filter pills; *Templates* button (daily); passes `meta(item)` to each row. |
+| `HistoryView` additions | Best streak tile; 14-day completion bars and 12-week heat-map (daily); 12-week bars (weekly). |
+| `ExpensesView` additions | `?month=` support (wrapped in `Suspense`), per-category budget display (text and bar turn red when over), a "Repeat every month" checkbox, 6-month bar chart. |
+| `SettingsView` additions | Links card (Recurring, Weekly review, Search), "Budget per category" (stored in `tt-spend-v1` as `categories`), push toggle. |
+| `Nav` | Search, Weekly Review and Recurring are sidebar-only entries; on mobile reach them from Settings, the dashboard search icon, or the weekly page. |
+
+## Push notifications (closed-app reminders)
+- **Env:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `CRON_SECRET` (see `.env.example`). Dependency: `web-push` (+ `@types/web-push`); import it with named imports (`import { sendNotification, setVapidDetails } from 'web-push'`), because the default import fails under Turbopack.
+- **Server helpers** in `lib/server/`: `auth.ts` (`passcodeError`, `cronError`, `fail`, constant-time compare; the sync route now uses it), `upsert.ts` (the keep-newer Mongo update, shared by sync and push), `localTime.ts` (`localTime(now, tz)` and `validZone` via `Intl.DateTimeFormat`), `push.ts` (VAPID setup), `mongo.ts` (`records()` and `pushDevices()` collections; `push` documents hold subscription, settings, tz and today's already-sent ids).
+- **`GET /api/push`** returns `{publicKey}` (503 if push is not configured). **`POST /api/push`** (passcode auth) takes `{action:'subscribe', subscription, settings, tz}` or `{action:'unsubscribe', endpoint}`; input is validated before the database is touched; subscribe keeps `sent` so a settings change never re-sends.
+- **`GET|POST /api/push/send`** (`Authorization: Bearer $CRON_SECRET`; run it every minute): loads all records, creates today's missing recurring instances for each device's local day (same fixed ids as the browser), runs `computeDue` per device in its time zone, sends only ids not yet in `sent`, records them, and deletes subscriptions that answer 404/410.
+- **Client:** `lib/push.ts` (`enablePush`, `disablePush`, `refreshPush`, `pushEnabled`, `pushSupported`; requires sync to be connected, because the passcode authorises the device) and `sw.js` handles `push`. Browser and server notifications share the `tag` (the reminder id), so a reminder that fires on both shows once. `ReminderRunner` calls `refreshPush()` on start and `SettingsView` after each settings change, keeping the time zone and settings current.
+- `sw.js` is at `VERSION = 'v6'` and pre-caches `/search/`, `/review/`, `/recurring/`.
+
+## Verification added
+Checked with a Node harness using a fake `localStorage` (not committed): checklist→status, tag cleaning, `movedFrom`, rule instances created once and never resurrected after deletion, future days generated and past days not, expense rules, carry-over, templates, search, goal progress, backup round trip, sync record cleaning, `computeDue` and time-zone maths. Not checked in a browser: layouts, swipe, notification delivery, Web Push end to end (needs HTTPS, VAPID keys and a scheduler).
+
+---
+
+# Game layer, focus, marks and tests
+
+## Marks (new record kind `marks`)
+`KINDS` now also contains `marks`; `tt-data-v1` holds `marks[]`; backups include them. A mark's `_id` is `type:key`, so there is at most one per day or week and two devices converge on it:
+- `rest:<date>`: a rest day. `api.marks.setRest(date)` allows today or earlier and **one per Monday–Sunday week** (re-marking the same day is fine).
+- `mood:<date>`: `value` 1–5, `setMood(date, value)`, today or earlier.
+- `intention:<Monday>`: `text` ≤ 280 chars; `setIntention(week, text)`; empty text removes it.
+`cleanItem('marks', …)` rejects an `_id` that is not `type:key`, a mood outside 1–5, and an intention that is empty or not on a Monday. When a mark is set again after being cleared, `saveMark` stamps it later than the deletion record and removes that record, so sync does not delete it again. Targets also gain `focusMin` (integer minutes, ≤ 100000); `api.*.update(id, { addFocus: 1–600 })` adds to it.
+
+## Pure modules
+| File | Contents |
+| --- | --- |
+| `lib/game.ts` | `dayMap`, `restDays`, `streaks(days, rests, today)` (current and best; a rest day neither adds nor breaks; an unfinished today does not break), `computeStats`, `computeXp`, `levelFor/levelStart/levelInfo`, `ACHIEVEMENTS`, `computeGame(data, today, budget)`. |
+| `lib/insights.ts` | `insights` (best/worst weekday from days with 2+ targets and 3+ days each, checklist effect, tag rates, mood vs completion, top spending category with 2+ categories, 7-day focus time; each needs a minimum sample and a minimum gap, so small data says nothing), `onThisDay`, `pickFocus`, `yearReview`. |
+
+**XP rules** (constants `XP` in `game.ts`): 10 per completed daily target, 25 per weekly, 2 per checklist step done, 1 per 5 focus minutes, 20 per day with 2+ targets all done, 50 per week with all weekly targets done, 3 per day with an expense logged, 2 per mood check-in. **Level n starts at 50·n·(n−1) XP** (0, 100, 300, 600, …); titles change every two levels (Beginner, Planner, Doer, Finisher, Streaker, Achiever, Master, Legend). **Badges** are declarative (`id, name, emoji, hint, goal, value(stats)`); to add one, append to `ACHIEVEMENTS`. "Early bird" judges completion time by `updatedAt` (local hour < 9 on the target's own day), which is an approximation because any later edit moves it.
+
+## Runtime pieces
+| File | Behaviour |
+| --- | --- |
+| `lib/feel.ts` | `celebrate('tick'|'day'|'unlock'|'focus')`: synthesised sound (Web Audio, three packs, no audio files), `navigator.vibrate`, and a `tt-confetti` event. Settings in `tt-feel`. `TargetsPage` calls `'day'` when the last open target of a list of 2+ is finished. |
+| `components/Confetti.tsx` | Full-screen canvas burst (90 pieces, 1.8 s); skipped under `prefers-reduced-motion`. |
+| `components/GameRunner.tsx` | After each change or sync (600 ms debounce) recomputes the game and toasts new badges and level-ups. The first run records state silently; `tt-game` keeps the max level and union of badges, so deleting data never re-fires one. |
+| `lib/focus.ts`, `components/FocusRunner.tsx` | One session at a time in `tt-focus` (`id, kind, title, start, minutes`). A corner timer counts down; at the end (or on reopening the app past the end) it adds the minutes to the target, celebrates, and sends a notification. Stopping early logs the whole minutes elapsed (under 1 minute is discarded). Started from the item menu ("Focus for 25 / 50 min"). |
+| `lib/useSnapshot.ts` | Hook returning the whole local database, refreshed on `tt-changed` and `tt-pulled`. |
+| `components/DashboardCards.tsx` | `LevelCard`, `FocusPick`, `MoodCard`, `IntentionCard`, `OnThisDay`. |
+| `components/ProgressView.tsx` (`/progress`) | Level and an XP breakdown, streaks with the rest-day control, badge grid with progress, insights, link to the year. |
+| `components/YearView.tsx` (`/year?year=`) | `yearReview` as stat tiles; "Share summary" uses `navigator.share`, else copies text. |
+| Accent colours | `data-accent` on `<html>` (set before paint from `tt-accent`); one `light-dark()` block per accent in `globals.css`, so it works with light, dark and system themes. Emerald is the default. The PWA icon cannot be changed at runtime, so there is no icon choice. |
+| `TargetItem` | Pulses (`.tt-pop`) when a target becomes completed, shows ⏱ focus time, and offers the focus menu items. `DailyView` has the "rest day" chip; `HistoryView` uses `streaks()` with rest days; `ReviewView` adds a focus-time chart. |
+| Service worker | `VERSION = 'v7'`; pre-caches `/progress/` and `/year/`. |
+
+## Tests (`npm test`, Vitest)
+`vitest.config.mts` aliases `@` to `src`. Tests live beside the code as `src/lib/*.test.ts`: `quick` and recurrence maths; `game` (streaks, levels, XP, badges, insights thresholds, on this day, focus pick, year review); `reminderRules` (time zones, windows, weekly reminder URL); `api` (checklist→status, recurring items never resurrected, carry-over, templates, search, marks, backup round trip, sync record cleaning, applying remote records). `api.test.ts` stubs `localStorage` and `window` per test. Components are not unit-tested; they were only type-checked and built.
+
+---
+
+# Developer tools
+
+## Hidden panel
+`SettingsView` counts taps on its `<h1>`: 7 within 3 s toggles `localStorage['tt-dev'] = '1'` and shows `DevPanel` at the bottom of Settings (turning it off also ends time travel and reloads). Nothing in the normal UI links to it. `DevPanel` shows: counts per record kind, deletion records, seeded items and data size (`api.dev.stats()`, bytes = UTF-16 length × 2) plus `navigator.storage.estimate()`; sync state with `pendingChanges()` (local records whose `updatedAt` differs from `tt-synced`), *Sync now*, and `forceFullSync()` (clears `tt-synced` and syncs); time travel; test data; and a two-tap erase (`api.dev.wipe()`, disarms after 4 s).
+
+## Time travel (`lib/dates.ts`)
+`now()` is the app's current moment: `Date.now() + clockOffset()`. `clockOffset()` reads `tt-dev-offset` once and only when `tt-dev` is `'1'`, so with the tools off it is always 0. `setClockOffset(ms)` updates the cache and storage (0 removes the key). `today()` is `toISO(now())`, and the places that read the time of day use `now()` too: `dueReminders` (parameter `at`), the greeting in `DashboardView`, the overdue check in `TargetsPage`, and `pickFocus` input in `DashboardCards`. **Record timestamps (`createdAt`, `updatedAt`, tombstone `at`, `stamp()`) deliberately keep using the real clock**, so edits made while time-travelling still win or lose merges correctly and the keep-newer sync rule is not confused. The panel reloads the page after each change because screens read "today" when they render. `DevBanner` (mounted in the root layout) shows an orange pill while the offset is non-zero, with a Reset button. Where new code needs "now" for calendar logic, use `now()` / `today()`, not `new Date()`.
+
+## Test data (`lib/seed.ts`)
+`makeSeed(today, days)` returns daily and weekly targets, expenses, two rules (a weekday target and a monthly expense), one template, and mood and rest-day marks for the days before today. It is **deterministic** (a fixed-seed PRNG), and every id starts with `seed-` except marks, whose ids are fixed as `type:date`. Weekday completion odds are set so Tuesdays are best and Fridays worst, moods follow how the day went, some targets have checklists and focus time, and some finish before 9am, so insights, badges, the heat-map and the year review all have something to show. Weeks start on Mondays; at most one rest day per week.
+`api.dev.seed(data)` adds items whose id (or deletion record) does not already exist, so loading twice adds nothing and your own moods are never overwritten; seeded mark ids are remembered in `tt-seeded-marks`. `api.dev.unseed()` removes every item whose id starts with `seed-` (including recurring items made by the seeded rules) and the remembered marks, **leaving deletion records** so a copy that reached a server cannot return. The panel disables loading while sync is connected.
+
+Tests: `seed.test.ts` (determinism, validity through `cleanItem`, ids, Mondays and one rest per week, enough data to produce the weekday insight and many badges, seed/unseed leaves your own data alone) and `dates.test.ts` (offset applied, persisted, ignored with tools off, cleared at zero).
+
+---
+
+# Addendum: UX pass
+
+- **More tab.** The mobile tab bar has six tabs; `More` (`/more`, `MoreView`) lists Search, Progress, Weekly review, Recurring, Year in review and Settings, plus tips. It is highlighted for any screen the bar hides. `/more/` is pre-cached by the service worker (now `v8`).
+- **Target form.** Title, status, day and reminder are always visible. Note, tags, checklist, weekly goal, carry-over and repeat sit behind a "More options" button (`aria-expanded`), which starts open when editing a target that already uses one of them.
+- **Dashboard.** Order: banners, welcome card (first run only), Today and Week, focus picks, level, then a two-column grid of spending, mood, intention and On this day. `lib/dashboard.ts` stores which optional cards are hidden (`tt-dashboard-hidden`) and whether the welcome card was closed (`tt-welcome-done`); Settings → Dashboard edits it.
+- **Toasts** stack (newest three, each with its own timer), so an unlock cannot hide an "Undo".
+- **Floating pills.** The focus timer and the time-travel pill share one fixed top-right column in `app/layout.tsx`; toasts stay at the bottom.
+- **Charts.** Bars and heat-map cells are buttons; tapping one prints its value underneath. The heat-map has weekday (M/W/F) and month labels.
+- **Settings** has jump chips (Reminders, Spending, Appearance, Dashboard, Sync, Backup).
+- **Locale.** Dates use the browser locale (`undefined`), not `en-US`. Server-side time-zone parsing keeps `en-US` on purpose.
+- **Wide screens.** `main` is `max-w-3xl`, widening to `max-w-5xl` when a page renders an element with `data-wide` (dashboard, History, Progress, Year, Review).
+- **Manual order.** `Target.order?: number`; `lib/order.ts` has `orderOf`, `byOrder`, `orderBetween` and `placeAt`. Targets without `order` sort by creation time. The item menu has Move up / Move down, only on the unfiltered list. `api.*.update` accepts `order`.
+- **Undo.** Stopping a rule and deleting a template show an Undo toast. `restoreItem` re-inserts the record stamped after its deletion record and removes that record.
+- **Dialogs** (`TargetForm`, `ExpenseForm`, `TemplatesDialog`) use `lib/useFocusTrap.ts`: Tab wraps inside, and focus returns to the opener on close.
+- **Accents.** `lib/accents.ts` holds the list, `applyAccent` and the head `BOOT_SCRIPT`; the browser bar colour (`theme-color`, light scheme) follows the accent. All accent pairs measure at least 4.5:1 contrast in light and dark.
+- **History** shows 30 days or weeks at a time ("Show older"); its two charts sit side by side on wide screens.
+- Checklist rows in a target are 44 px tall tap targets; `PageLoading` is the shared skeleton for every `Suspense` fallback.
+
+---
+
+# Addendum: Learn (phrases and vocabulary)
+
+- **Content** (`lib/vocab.ts`, pure data): `Role = executive | marketer | product | engineer`; each `Entry` is `{ id, role, kind: 'phrase' | 'word', term, meaning, example }`. Ids are `<role>-<slug(term)>` and must stay stable because progress is keyed by them. Eight phrases and eight words per role, which a test enforces.
+- **Logic** (`lib/learn.ts`, pure): Leitner boxes with `INTERVALS = [0, 1, 2, 4, 8, 16]` days. `grade` moves a remembered card up one box and due after that interval, and sends a forgotten one to box 0, due today. `buildQueue` returns due cards (weakest first) then up to 5 new ones, 10 in total. `dailyPick` chooses the phrase or word of the day from the calendar day number, so every device shows the same one. A card with box 3 or more counts as learned. `cleanProgress` drops malformed saved cards.
+- **Storage**: `tt-learn-role` and `tt-learn-progress` in `localStorage`. Per device only; deliberately not in sync or backups, so the sync schema is unchanged.
+- **UI**: `/learn` (`LearnView`): role picker (radio group), Practice card, today's phrase and word, and a searchable list with Phrases/Words filter. A session shows the term, then "Show answer", then Again / Got it. Again puts the card at the end of the session once more. `LearnCard` on the dashboard shows the phrase of the day, or asks for a role; it can be hidden in Settings → Dashboard (`learn` in `lib/dashboard.ts`).
+- Learn is in the sidebar and on the More page; `/learn/` is pre-cached (service worker `v9`).
+
+---
+
+# Addendum: durations and timers
+
+- `Target.durationMin?: number` (integer 1–1440, `MAX_DURATION` in `lib/records.ts`) on daily and weekly targets. It is validated in `check` (`lib/api.ts`), cleaned in `cleanItem`, and synced and backed up with the target. `create` and `update` accept it; `null` clears it. Copy over, templates (`TemplateItem.durationMin`) and recurring target rules (`Rule.durationMin`, targets only) all carry it; `lib/recurrence.ts` copies it onto each generated target, and `cleanDuration` in `lib/records.ts` is the one validator for all of them. Rules and templates only affect targets created afterwards; ones already made keep their own value.
+- `TargetForm`: duration presets (15m, 30m, 45m, 1h, 1.5h) plus a minutes box, always visible. `TargetItem`: a "45m planned" chip and, while the target is open, a **Start timer** button (also in the item menu).
+- Starting the timer calls `startSession({ ..., minutes: durationMin, planned: true })` in `lib/focus.ts`, i.e. the existing focus timer. `FocusRunner` ends it: it logs the minutes to `focusMin`, plays the finish sound, and for a `planned` session shows a system notification titled "Time’s up" plus a toast with **Mark done**.
+- Notifications need permission and a running page or installed app. A session that ends while the app is closed finishes (and notifies) the next time the app opens; there is no server-side alert for it.
+- Subtasks are the existing checklist (`Target.subtasks`), now labelled "Subtasks" in the UI.
+
+---
+
+# Addendum: timer alerts while the app is closed
+
+- `lib/timerPush.ts` (pure, shared): `PushTimer { endsAt, title, minutes, planned }`, `parseTimer` (validates untrusted input: end time between a minute ago and 25 hours ahead, whole minutes 1–1440, title 1–200 characters), `timerDue`, and `timerMessage` (the wording, used by both the app and the server: "Time’s up" for a planned timer, "Focus session done" otherwise).
+- Client (`lib/push.ts`): `syncTimer(session | null)`, called from `FocusRunner` whenever the running session changes. It posts `{action:'timer', endpoint, timer}` when one starts and `{action:'timer-cancel', endpoint}` when it stops. `tt-timer-pushed` remembers what was last sent, so nothing is posted twice, and it is only set after a successful call. It does nothing unless push is on and sync is connected.
+- Server: `app/api/push/route.ts` handles both actions behind the passcode, validating before touching the database, and only updates a device that already subscribed. The timer is stored as `PushDoc.timer`. `app/api/push/send/route.ts` checks each device's timer at the start of its per-device loop; when `timerDue`, it sends the notification (tag `focus`, TTL 10 minutes) and unsets the timer, so it is sent once. It runs from the same every-minute scheduler as reminders, so the alert can be up to a minute late.
+- The browser and server notifications share the tag `focus`, so if both fire the user sees one. The minutes are still logged to the target when the app next opens.
