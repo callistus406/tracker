@@ -91,6 +91,42 @@ button, a, input, select, textarea, label, [role="tab"], [role="switch"] {
   touch-action: manipulation;
 }
 
+/* Accent colours. light-dark() follows the colour scheme chosen above, so one block per accent
+   covers light, dark and system. Emerald is the default and needs no attribute. */
+:root[data-accent="blue"] {
+  --accent: light-dark(#1d4ed8, #60a5fa);
+  --accent-fg: light-dark(#ffffff, #08142e);
+  --accent-soft: light-dark(#eff6ff, #0f1d3a);
+}
+:root[data-accent="violet"] {
+  --accent: light-dark(#6d28d9, #a78bfa);
+  --accent-fg: light-dark(#ffffff, #150a2e);
+  --accent-soft: light-dark(#f5f3ff, #1e1536);
+}
+:root[data-accent="rose"] {
+  --accent: light-dark(#be123c, #fb7185);
+  --accent-fg: light-dark(#ffffff, #2a0610);
+  --accent-soft: light-dark(#fff1f2, #2d1119);
+}
+:root[data-accent="amber"] {
+  --accent: light-dark(#b45309, #fbbf24);
+  --accent-fg: light-dark(#ffffff, #2a1a02);
+  --accent-soft: light-dark(#fffbeb, #2a2110);
+}
+:root[data-accent="graphite"] {
+  --accent: light-dark(#374151, #d1d5db);
+  --accent-fg: light-dark(#ffffff, #111827);
+  --accent-soft: light-dark(#f3f4f6, #1f2937);
+}
+
+/* A finished target pulses once. */
+@keyframes tt-pop {
+  0% { transform: scale(1); box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  40% { transform: scale(1.025); box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent); }
+  100% { transform: scale(1); box-shadow: 0 0 0 0 transparent; }
+}
+.tt-pop { animation: tt-pop 0.6s ease-out; }
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
