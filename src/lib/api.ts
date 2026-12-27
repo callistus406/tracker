@@ -2,9 +2,13 @@
 // app works offline. When sync is set up (see sync.ts), changes are also copied to the server.
 import type { Category, DailyTarget, Expense, Link, Mark, MarkType, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
-import { addDays, isValidISO, today, weekEndOf, weekStartOf } from './dates'
-import { cleanDuration, cleanItem, cleanLinks, cleanUrl, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_LINKS, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { addDays, isValidISO, SOMEDAY, today, weekEndOf, weekStartOf } from './dates'
+import { cleanDuration, cleanItem, cleanLinks, cleanUrl, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_JOURNAL, MAX_LINKS, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { LEARN_KEY, serializeLearn, type LearnState } from './learn'
+import { paidExpenseId, payRuleId } from './life'
 import { byOrder } from './order'
+import type { CalendarEvent } from './ics'
+import { dateFromTitle } from './planImport'
 import { instances } from './recurrence'
 import { SEED_PREFIX, type SeedData } from './seed'
 
@@ -18,7 +22,7 @@ export interface TargetInput {
   subtasks?: Subtask[]
   /** Reference links; addresses that are not http(s) are rejected. */
   links?: Link[]
-  /** Daily only: move to today if still open after its day. */
+  /** Move to today / this week if still open after its day / week. On unless set to false (and never for the inbox). */
   carry?: boolean
   /** Daily only: the weekly target this contributes to; null clears it. */
   goalId?: string | null
@@ -102,6 +106,17 @@ function restoreItem(kind: Kind, item: Item) {
   writeDB(db)
 }
 
+/** Puts back a copy that sync replaced. Stamped after whatever is stored now, so it wins on the next sync. */
+export function restoreRecord(kind: Kind, item: Item) {
+  const db = readDB()
+  const items = db[kind] as Item[]
+  const key = recordKey(kind, item._id)
+  const current = items.find((x) => x._id === item._id)
+  db[kind] = [...items.filter((x) => x._id !== item._id), { ...item, updatedAt: stamp(current?.updatedAt ?? db.deleted[key]?.at ?? item.updatedAt) }] as never
+  delete db.deleted[key]
+  writeDB(db)
+}
+
 /** Raw copy of everything stored on this device (used by reminders). */
 export const snapshot = (): DB => readDB()
 
@@ -137,11 +152,32 @@ const field = (c: Collection) => (c === 'daily' ? 'date' : 'weekStartDate')
 const periodOf = (c: Collection, t: DailyTarget | WeeklyTarget) =>
   c === 'daily' ? (t as DailyTarget).date : (t as WeeklyTarget).weekStartDate
 
+/**
+ * Finishing the target of a bill that has an amount is paying it: the expense is logged (today, since that
+ * is when it was paid) and un-finishing takes it back. A bill whose expense is logged automatically on the
+ * due day (it has a payment rule) is left alone. The expense id comes from the target, so it is never logged twice.
+ */
+function billPayment(db: DB, t: DailyTarget) {
+  const rule = t.ruleId ? db.rules.find((r) => r._id === t.ruleId) : undefined
+  if (!rule?.amount || !rule.tags?.includes('bill') || db.rules.some((r) => r._id === payRuleId(rule._id))) return
+  const id = paidExpenseId(t._id)
+  const logged = db.expenses.find((e) => e._id === id)
+  if (t.status === 'completed' && !logged) {
+    const now = new Date().toISOString()
+    db.expenses.push({ _id: id, amount: rule.amount, category: 'bills', note: rule.title, date: today(), createdAt: now, updatedAt: now })
+    delete db.deleted[recordKey('expenses', id)] // paying again after undoing: the expense is back, not a ghost of the old one
+  } else if (t.status !== 'completed' && logged) {
+    db.expenses = db.expenses.filter((e) => e._id !== id)
+    db.deleted[recordKey('expenses', id)] = { kind: 'expenses', id, at: stamp(logged.updatedAt) }
+  }
+}
+
 function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
   const list = (db: DB) => db[c] as unknown as T[]
   return {
     list: async (key: string): Promise<T[]> => {
       if (c === 'daily') prepareDay(key)
+      else if (key >= weekStartOf(today())) prepareDay(today()) // this week or later: bring carried-over weekly targets in
       return list(readDB()).filter((t) => periodOf(c, t) === key).sort(byOrder)
     },
 
@@ -164,8 +200,8 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         createdAt: now,
         updatedAt: now,
         ...(c === 'daily'
-          ? { date: key, ...(v.remindAt && { remindAt: v.remindAt }), ...(v.carry && { carry: true }), ...(v.goalId && { goalId: v.goalId }) }
-          : { weekStartDate: key, weekEndDate: weekEndOf(key) }),
+          ? { date: key, ...(v.remindAt && { remindAt: v.remindAt }), ...(v.carry !== false && key !== SOMEDAY && { carry: true }), ...(v.goalId && { goalId: v.goalId }) }
+          : { weekStartDate: key, weekEndDate: weekEndOf(key), ...(v.carry !== false && { carry: true }) }),
       } as unknown as T
       const db = readDB()
       list(db).push(t)
@@ -209,15 +245,15 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         else delete t.subtasks
         if (v.status === undefined) t.status = statusFromSubtasks(t.status, subtasks)
       }
+      if (v.carry !== undefined) {
+        if (v.carry) t.carry = true
+        else delete t.carry
+      }
       if (c === 'daily') {
         const d = t as DailyTarget
         if (v.remindAt !== undefined) {
           if (v.remindAt) d.remindAt = v.remindAt
           else delete d.remindAt
-        }
-        if (v.carry !== undefined) {
-          if (v.carry) d.carry = true
-          else delete d.carry
         }
         if (v.goalId !== undefined) {
           if (v.goalId) d.goalId = v.goalId
@@ -225,11 +261,13 @@ function collection<T extends DailyTarget | WeeklyTarget>(c: Collection) {
         }
       }
       if (period && period !== periodOf(c, t)) {
-        t.movedFrom = periodOf(c, t)
+        // Planning an inbox item is not "moving" it from a day.
+        if (periodOf(c, t) !== SOMEDAY) t.movedFrom = periodOf(c, t)
         ;(t as unknown as Record<string, string>)[field(c)] = period
         if (c === 'weekly') (t as WeeklyTarget).weekEndDate = weekEndOf(period)
       }
       t.updatedAt = stamp(t.updatedAt)
+      if (c === 'daily') billPayment(db, t as DailyTarget)
       writeDB(db)
       return t
     },
@@ -242,7 +280,7 @@ function summarize(c: Collection, filter: (key: string) => boolean = () => true)
   const groups = new Map<string, Summary>()
   for (const t of readDB()[c] as (DailyTarget | WeeklyTarget)[]) {
     const key = periodOf(c, t)
-    if (!filter(key)) continue
+    if (key === SOMEDAY || !filter(key)) continue
     const g = groups.get(key) ?? { key, total: 0, completed: 0, inProgress: 0, remaining: 0, percent: 0 }
     g.total++
     if (t.status === 'completed') g.completed++
@@ -340,14 +378,23 @@ function materialize(db: DB, from: string, to: string): boolean {
   return changed
 }
 
-/** Open targets marked "carry over" move to today once their day has passed. */
+/** Open targets marked "carry over" move to today (daily) or this week (weekly) once their day or week has passed. */
 function rollOver(db: DB): boolean {
   const day = today()
+  const week = weekStartOf(day)
   let changed = false
   for (const t of db.daily) {
     if (!t.carry || t.status === 'completed' || t.date >= day) continue
     t.movedFrom = t.date
     t.date = day
+    t.updatedAt = stamp(t.updatedAt)
+    changed = true
+  }
+  for (const t of db.weekly) {
+    if (!t.carry || t.status === 'completed' || t.weekStartDate >= week) continue
+    t.movedFrom = t.weekStartDate
+    t.weekStartDate = week
+    t.weekEndDate = weekEndOf(week)
     t.updatedAt = stamp(t.updatedAt)
     changed = true
   }
@@ -374,6 +421,8 @@ export interface RuleInput {
   remindAt?: string
   /** Targets only. */
   durationMin?: number
+  /** Targets only. */
+  links?: Link[]
   amount?: number
   category?: Category
   repeat: Repeat
@@ -394,9 +443,11 @@ function ruleFrom(v: RuleInput, base: Pick<Rule, '_id' | 'createdAt' | 'updatedA
 const rules = {
   list: async (): Promise<Rule[]> => [...readDB().rules].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
 
-  create: async (v: RuleInput): Promise<Rule> => {
+  /** `id` lets a caller pair rules (a bill and its payment) by a derived id; otherwise it is random. */
+  create: async (v: RuleInput, id: string = crypto.randomUUID()): Promise<Rule> => {
+    if (readDB().rules.some((r) => r._id === id)) throw new Error('That already exists')
     const now = new Date().toISOString()
-    const rule = ruleFrom(v, { _id: crypto.randomUUID(), createdAt: now, updatedAt: now })
+    const rule = ruleFrom(v, { _id: id, createdAt: now, updatedAt: now })
     const db = readDB()
     db.rules.push(rule)
     materialize(db, today(), today())
@@ -432,7 +483,7 @@ const templates = {
     const db = readDB()
     const items: TemplateItem[] = db.daily
       .filter((t) => t.date === date)
-      .map((t) => ({ title: t.title, description: t.description, ...(t.tags && { tags: t.tags }), ...(t.remindAt && { remindAt: t.remindAt }), ...(t.durationMin && { durationMin: t.durationMin }) }))
+      .map((t) => ({ title: t.title, description: t.description, ...(t.tags && { tags: t.tags }), ...(t.remindAt && { remindAt: t.remindAt }), ...(t.durationMin && { durationMin: t.durationMin }), ...(t.links && { links: t.links }) }))
     if (!name.trim()) throw new Error('Give the template a name')
     if (!items.length) throw new Error('This day has no targets to save')
     const now = new Date().toISOString()
@@ -454,7 +505,7 @@ const templates = {
     let n = 0
     for (const i of tpl.items) {
       if (have.has(i.title.trim().toLowerCase())) continue
-      db.daily.push({ _id: crypto.randomUUID(), title: i.title, description: i.description, status: 'not_started', date, createdAt: now, updatedAt: now, ...(i.tags && { tags: i.tags }), ...(i.remindAt && { remindAt: i.remindAt }), ...(i.durationMin && { durationMin: i.durationMin }) })
+      db.daily.push({ _id: crypto.randomUUID(), title: i.title, description: i.description, status: 'not_started', date, createdAt: now, updatedAt: now, ...(i.tags && { tags: i.tags }), ...(i.remindAt && { remindAt: i.remindAt }), ...(i.durationMin && { durationMin: i.durationMin }), ...(i.links && { links: i.links }) })
       n++
     }
     if (n) writeDB(db)
@@ -517,6 +568,23 @@ const marks = {
     if (!text.trim()) return removeItem('marks', markId('intention', weekStart))
     const db = readDB()
     saveMark(db, 'intention', weekStart, { text })
+    writeDB(db)
+  },
+
+  /** The Learn role and card progress, kept as one synced record. */
+  setLearn: async (state: LearnState): Promise<void> => {
+    const db = readDB()
+    saveMark(db, 'learn', LEARN_KEY, { text: serializeLearn(state) })
+    writeDB(db)
+  },
+
+  /** A longer note for a day, today or earlier; empty text removes it. */
+  setJournal: async (date: string, text: string): Promise<void> => {
+    if (!isValidISO(date) || date > today()) throw new Error('Pick today or an earlier day')
+    if (text.trim().length > MAX_JOURNAL) throw new Error(`Keep it under ${MAX_JOURNAL} characters`)
+    if (!text.trim()) return removeItem('marks', markId('journal', date))
+    const db = readDB()
+    saveMark(db, 'journal', date, { text })
     writeDB(db)
   },
 
@@ -640,18 +708,102 @@ const dev = {
  * Adds a parsed plan's targets to a week, in file order. A title already in that week (any status)
  * is skipped, so importing the same file twice does not duplicate anything.
  */
-async function importPlan(week: string, targets: TargetInput[]): Promise<{ added: number; skipped: number }> {
+async function importPlan(week: string, targets: (TargetInput & { date?: string })[], opts: { asDaily?: boolean } = {}): Promise<{ added: number; skipped: number }> {
   const key = (title: string) => title.trim().toLowerCase()
-  const seen = new Set(readDB().weekly.filter((t) => t.weekStartDate === week).map((t) => key(t.title)))
+  const db = readDB()
+  const seen = new Set(db.weekly.filter((t) => t.weekStartDate === week).map((t) => key(t.title)))
+  // With asDaily, a target that names a day goes to that day; the rest stay weekly targets.
+  // A target carried over from its day still counts as being on that day, so importing again does not add it twice.
+  const seenDaily = new Set(db.daily.flatMap((t) => [`${t.date}|${key(t.title)}`, ...(t.movedFrom ? [`${t.movedFrom}|${key(t.title)}`] : [])]))
   const base = Date.now()
   let added = 0
-  for (const t of targets) {
-    if (seen.has(key(t.title))) continue
-    await weeklyApi.create(week, { ...t, order: base + added })
-    seen.add(key(t.title))
+  for (const { date, ...t } of targets) {
+    if (opts.asDaily && date) {
+      if (seenDaily.has(`${date}|${key(t.title)}`)) continue
+      await api.daily.create(date, { ...t, order: base + added })
+      seenDaily.add(`${date}|${key(t.title)}`)
+    } else {
+      if (seen.has(key(t.title))) continue
+      await weeklyApi.create(week, { ...t, order: base + added })
+      seen.add(key(t.title))
+    }
     added++
   }
   return { added, skipped: targets.length - added }
+}
+
+/** Weekly targets whose title names a day inside their own week ("Monday, Dec 28, 2026 — …"). */
+export function plannedOnDays(weekly: WeeklyTarget[]): { target: WeeklyTarget; date: string }[] {
+  const out: { target: WeeklyTarget; date: string }[] = []
+  for (const target of weekly) {
+    const date = dateFromTitle(target.title)
+    if (date && date >= target.weekStartDate && date <= addDays(target.weekStartDate, 6)) out.push({ target, date })
+  }
+  return out
+}
+
+/**
+ * Moves planned weekly targets onto the days they name, in every week, so they show on the Daily page
+ * (and its reminders and timer) instead of only in the weekly list. A day that already has a target
+ * of the same title keeps its weekly one; ids in `skip` are left alone. Returns what moved and a way
+ * to put it all back.
+ */
+async function placeOnDays(skip: ReadonlySet<string> = new Set()): Promise<{ moved: number; skipped: number; ids: string[]; undo: () => Promise<void> }> {
+  const key = (date: string, title: string) => `${date}|${title.trim().toLowerCase()}`
+  const planned = plannedOnDays(readDB().weekly).filter((p) => !skip.has(p.target._id))
+  const seen = new Set(readDB().daily.flatMap((t) => [key(t.date, t.title), ...(t.movedFrom ? [key(t.movedFrom, t.title)] : [])]))
+  const created: string[] = []
+  const removed: WeeklyTarget[] = []
+  for (const { target: w, date } of planned) {
+    if (seen.has(key(date, w.title))) continue
+    const d = await api.daily.create(date, {
+      title: w.title,
+      description: w.description,
+      status: w.status,
+      ...(w.tags?.length && { tags: w.tags }),
+      ...(w.subtasks?.length && { subtasks: w.subtasks }),
+      ...(w.links?.length && { links: w.links }),
+      ...(w.durationMin && { durationMin: w.durationMin }),
+      ...(w.order !== undefined && { order: w.order }),
+    })
+    created.push(d._id)
+    seen.add(key(date, w.title))
+    removed.push(w)
+    removeItem('weekly', w._id)
+  }
+  return {
+    moved: removed.length,
+    skipped: planned.length - removed.length,
+    ids: removed.map((w) => w._id),
+    undo: async () => {
+      for (const id of created) removeItem('daily', id)
+      for (const w of removed) restoreItem('weekly', w)
+    },
+  }
+}
+
+/** Adds calendar events as daily targets (start time = reminder, length = planned duration). A same-day, same-title target is skipped. */
+async function importEvents(events: CalendarEvent[]): Promise<{ added: number; skipped: number }> {
+  const key = (date: string, title: string) => `${date}|${title.trim().toLowerCase()}`
+  const seen = new Set(readDB().daily.flatMap((t) => [key(t.date, t.title), ...(t.movedFrom ? [key(t.movedFrom, t.title)] : [])]))
+  const base = Date.now()
+  let added = 0
+  for (const e of events) {
+    if (seen.has(key(e.date, e.title))) continue
+    await api.daily.create(e.date, {
+      title: e.title,
+      description: e.description,
+      tags: ['calendar'],
+      carry: false, // a meeting that has passed is not something to do later
+      ...(e.time && { remindAt: e.time }),
+      ...(e.durationMin && { durationMin: e.durationMin }),
+      ...(e.url && { links: [{ url: e.url }] }),
+      order: base + added,
+    })
+    seen.add(key(e.date, e.title))
+    added++
+  }
+  return { added, skipped: events.length - added }
 }
 
 const weeklyApi = collection<WeeklyTarget>('weekly')
@@ -667,6 +819,8 @@ export const api = {
   daily: collection<DailyTarget>('daily'),
   weekly: weeklyApi,
   importPlan,
+  importEvents,
+  placeOnDays,
   history: {
     daily: async (from?: string, to?: string) =>
       summarize('daily', (k) => (!from || k >= from) && (!to || k <= to)),
