@@ -30,6 +30,8 @@ export interface Target {
   durationMin?: number
   /** Manual position within its day/week; unset means "by creation time". */
   order?: number
+  /** When still open after its day (daily) or week (weekly), moves itself to today / this week. */
+  carry?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -37,8 +39,6 @@ export interface DailyTarget extends Target {
   date: string
   /** Optional reminder time, "HH:MM" (24h, local). */
   remindAt?: string
-  /** When still open after its day, moves itself to today. */
-  carry?: boolean
   /** Weekly target (id) this one contributes to. */
   goalId?: string
   /** Set when a recurring rule created it. */
@@ -91,17 +91,20 @@ export interface Expense {
   updatedAt: string
 }
 
-export type RepeatFreq = 'daily' | 'weekdays' | 'weekly' | 'monthly'
+export type RepeatFreq = 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly'
 export interface Repeat {
   freq: RepeatFreq
   /** weekly: 0 (Sunday) – 6; monthly: 1–31 (short months use their last day). */
   day?: number
+  /** yearly: 1–12, with `day` the day of that month (29 Feb falls on 28 Feb in other years). */
+  month?: number
 }
 export const FREQ_LABEL: Record<RepeatFreq, string> = {
   daily: 'Every day',
   weekdays: 'Every weekday',
   weekly: 'Every week',
   monthly: 'Every month',
+  yearly: 'Every year',
 }
 
 /** A recurring daily target or expense. Its instances get the id `ruleId:date`. */
@@ -116,7 +119,9 @@ export interface Rule {
   remindAt?: string
   /** Targets only: planned minutes, copied onto each target it creates. */
   durationMin?: number
-  /** Expenses only. */
+  /** Targets only: reference links, copied onto each target it creates. */
+  links?: Link[]
+  /** Expenses; also on a bill (a target rule), where it is what marking the bill paid logs. */
   amount?: number
   category?: Category
   repeat: Repeat
@@ -132,6 +137,7 @@ export interface TemplateItem {
   tags?: string[]
   remindAt?: string
   durationMin?: number
+  links?: Link[]
 }
 /** A reusable list of daily targets. */
 export interface Template {
@@ -142,11 +148,12 @@ export interface Template {
   updatedAt: string
 }
 
-export type MarkType = 'rest' | 'mood' | 'intention'
+export type MarkType = 'rest' | 'mood' | 'intention' | 'journal' | 'learn'
 /**
  * A small per-day or per-week note. The id is `type:key`, so there is at most one of each:
  * `rest:<date>` (a day that does not break the streak), `mood:<date>` (value 1–5) and
- * `intention:<Monday>` (text for the week).
+ * `intention:<Monday>` (text for the week) and `journal:<date>` (a longer note for the day). `learn:2000-01-01` is the single record holding the
+ * Learn role and card progress as JSON text, so they sync and back up like everything else.
  */
 export interface Mark {
   _id: string
