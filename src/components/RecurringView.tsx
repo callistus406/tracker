@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api, type RuleInput } from '@/lib/api'
 import { formatShort, parseISO, today } from '@/lib/dates'
+import { linesToLinks, linksToLines } from '@/lib/links'
 import { MAX_DURATION, cleanDuration, cleanTags } from '@/lib/records'
 import { describeRepeat, weekdayName } from '@/lib/recurrence'
 import { DEFAULT_SPEND, loadSpend, money, type SpendSettings } from '@/lib/spend'
@@ -22,11 +23,13 @@ interface Draft {
   tags: string
   remindAt: string
   duration: string
+  links: string
   amount: string
   category: Category
   freq: RepeatFreq
   weekday: number
   monthDay: number
+  yearMonth: number
   start: string
   end: string
 }
@@ -38,11 +41,13 @@ const blank = (): Draft => ({
   tags: '',
   remindAt: '',
   duration: '',
+  links: '',
   amount: '',
   category: 'bills',
   freq: 'daily',
   weekday: parseISO(today()).getDay(),
   monthDay: parseISO(today()).getDate(),
+  yearMonth: parseISO(today()).getMonth() + 1,
   start: today(),
   end: '',
 })
@@ -55,11 +60,13 @@ const draftOf = (r: Rule): Draft => ({
   tags: (r.tags ?? []).join(', '),
   remindAt: r.remindAt ?? '',
   duration: r.durationMin ? String(r.durationMin) : '',
+  links: linksToLines(r.links),
   amount: r.amount ? String(r.amount) : '',
   category: r.category ?? 'other',
   freq: r.repeat.freq,
   weekday: r.repeat.freq === 'weekly' ? (r.repeat.day ?? 0) : parseISO(r.startDate).getDay(),
-  monthDay: r.repeat.freq === 'monthly' ? (r.repeat.day ?? 1) : parseISO(r.startDate).getDate(),
+  monthDay: r.repeat.freq === 'monthly' || r.repeat.freq === 'yearly' ? (r.repeat.day ?? 1) : parseISO(r.startDate).getDate(),
+  yearMonth: r.repeat.freq === 'yearly' ? (r.repeat.month ?? 1) : parseISO(r.startDate).getMonth() + 1,
   start: r.startDate,
   end: r.endDate ?? '',
 })
@@ -88,15 +95,17 @@ export default function RecurringView() {
     const amount = draft.what === 'expense' ? parseAmount(draft.amount) : undefined
     const duration = draft.what === 'target' && draft.duration.trim() ? Number(draft.duration) : null
     if (duration !== null && !cleanDuration(duration)) return setError(`Duration must be a whole number of minutes, 1–${MAX_DURATION}`)
+    const parsed = draft.what === 'target' ? linesToLinks(draft.links) : { links: [] }
+    if (parsed.bad) return setError(`“${parsed.bad}” is not a web address. Use https://… on each line.`)
     const input: RuleInput = {
       what: draft.what,
       title: draft.title,
       description: draft.description,
       tags: cleanTags(draft.tags.split(/[\s,]+/)),
-      repeat: { freq: draft.freq, ...(draft.freq === 'weekly' && { day: draft.weekday }), ...(draft.freq === 'monthly' && { day: draft.monthDay }) },
+      repeat: { freq: draft.freq, ...(draft.freq === 'weekly' && { day: draft.weekday }), ...((draft.freq === 'monthly' || draft.freq === 'yearly') && { day: draft.monthDay }), ...(draft.freq === 'yearly' && { month: draft.yearMonth }) },
       startDate: draft.start,
       ...(draft.end && { endDate: draft.end }),
-      ...(draft.what === 'target' ? { remindAt: draft.remindAt || undefined, durationMin: duration ?? undefined } : { amount, category: draft.category }),
+      ...(draft.what === 'target' ? { remindAt: draft.remindAt || undefined, durationMin: duration ?? undefined, links: parsed.links } : { amount, category: draft.category }),
     }
     try {
       if (draft.id) await api.rules.update(draft.id, input)
@@ -176,6 +185,10 @@ export default function RecurringView() {
                 Duration in minutes <span className="font-normal text-muted">(optional; each target gets a timer)</span>
                 <input type="number" inputMode="numeric" min={1} max={MAX_DURATION} value={draft.duration} onChange={(e) => set({ duration: e.target.value })} placeholder="e.g. 30" className={field} />
               </label>
+              <label className="block text-sm font-medium sm:col-span-2">
+                Links <span className="font-normal text-muted">(optional; one per line, add a label after a |)</span>
+                <textarea value={draft.links} rows={3} onChange={(e) => set({ links: e.target.value })} placeholder={'https://example.com/paper | Paper title'} spellCheck={false} className={`${field} font-mono text-sm`} />
+              </label>
             </>
           ) : (
             <>
@@ -198,6 +211,7 @@ export default function RecurringView() {
                 <option value="weekdays">Every weekday (Mon–Fri)</option>
                 <option value="weekly">Every week</option>
                 <option value="monthly">Every month</option>
+                <option value="yearly">Every year (birthdays, renewals)</option>
               </select>
             </label>
             {draft.freq === 'weekly' && (
@@ -210,7 +224,17 @@ export default function RecurringView() {
                 </select>
               </label>
             )}
-            {draft.freq === 'monthly' && (
+            {draft.freq === 'yearly' && (
+              <label className="block text-sm font-medium">
+                Month
+                <select value={draft.yearMonth} onChange={(e) => set({ yearMonth: Number(e.target.value) })} className={field}>
+                  {['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'].map((m, i) => (
+                    <option key={m} value={i + 1}>{m}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {(draft.freq === 'monthly' || draft.freq === 'yearly') && (
               <label className="block text-sm font-medium">
                 On day
                 <input type="number" min={1} max={31} value={draft.monthDay} onChange={(e) => set({ monthDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })} className={field} />
