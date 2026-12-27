@@ -6,8 +6,11 @@ import { api } from '@/lib/api'
 import { currentWeekStart, formatShort, now, today } from '@/lib/dates'
 import { celebrate } from '@/lib/feel'
 import { computeGame } from '@/lib/game'
+import { buildBriefing } from '@/lib/briefing'
 import { onThisDay, pickFocus } from '@/lib/insights'
-import { dailyPick, loadRole } from '@/lib/learn'
+import { dailyPick } from '@/lib/learn'
+import { loadRole } from '@/lib/learnStore'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import { DEFAULT_SPEND, loadSpend, money, type SpendSettings } from '@/lib/spend'
 import { useSnapshot } from '@/lib/useSnapshot'
 import { ENTRIES, type Role } from '@/lib/vocab'
@@ -24,6 +27,26 @@ function useSpend() {
   return cfg
 }
 
+/** What matters today: plan, schedule, slipped items, upcoming dates, habits and the inbox. */
+export function BriefingCard() {
+  const snap = useSnapshot()
+  if (!snap) return <div className={`${card} h-28 animate-pulse`} />
+  const hour = now().getHours()
+  const lines = buildBriefing(snap, today(), hour)
+  return (
+    <section className={card} aria-label="Briefing">
+      <h2 className="font-semibold">Your day at a glance</h2>
+      <ul className="mt-2 space-y-0.5 text-sm">
+        {lines.map((l) => (
+          <li key={l.key}>
+            <Link href={l.href} className="-mx-2 flex min-h-11 items-center rounded-lg px-2 hover:bg-line/50">{l.text}</Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 /** Level, XP towards the next level, and the current streak. */
 export function LevelCard() {
   const snap = useSnapshot()
@@ -31,7 +54,7 @@ export function LevelCard() {
   if (!snap) return null
   const { level, stats } = computeGame(snap, today(), cfg.budget)
   return (
-    <Link href="/progress" className={`${card} block hover:border-accent`} aria-label={`Level ${level.level}, ${level.title}. Open progress`}>
+    <Link href="/progress" className={`${card} block hover:border-accent`}>
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-muted">Level {level.level}</p>
@@ -40,7 +63,7 @@ export function LevelCard() {
         <p className="shrink-0 text-sm font-medium">{stats.currentStreak > 0 ? `🔥 ${stats.currentStreak}-day streak` : 'No streak yet'}</p>
       </div>
       <div className="mt-3">
-        <ProgressBar percent={(level.into / level.span) * 100} />
+        <ProgressBar percent={(level.into / level.span) * 100} label="Progress to the next level" />
         <p className="mt-2 text-xs text-muted">{level.span - level.into} XP to level {level.level + 1}</p>
       </div>
     </Link>
@@ -50,11 +73,12 @@ export function LevelCard() {
 /** A phrase to learn today, for the role chosen in Learn; asks for a role until one is picked. */
 export function LearnCard() {
   const [role, setRole] = useState<Role | null | undefined>(undefined)
-  useEffect(() => setRole(loadRole()), [])
+  const version = useSyncVersion()
+  useEffect(() => setRole(loadRole()), [version])
   if (role === undefined) return null
   const e = role ? dailyPick(ENTRIES, role, 'phrase', today()) : undefined
   return (
-    <Link href="/learn" className={`${card} block hover:border-accent`} aria-label="Phrase of the day. Open Learn">
+    <Link href="/learn" className={`${card} block hover:border-accent`}>
       <p className="text-xs font-medium tracking-wide text-accent uppercase">Phrase of the day</p>
       {e ? (
         <>
