@@ -2,7 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { today } from '@/lib/dates'
-import { buildQueue, counts, dailyPick, grade, loadProgress, loadRole, saveProgress, saveRole, type Progress } from '@/lib/learn'
+import { buildQueue, counts, dailyPick, grade, type Progress } from '@/lib/learn'
+import { loadProgress, loadRole, saveProgress, saveRole } from '@/lib/learnStore'
+import { useSyncVersion } from '@/lib/useSyncVersion'
 import { ENTRIES, ROLES, entriesFor, type Entry, type EntryKind, type Role } from '@/lib/vocab'
 import { ProgressBar } from './Progress'
 
@@ -70,7 +72,7 @@ function Session({ queue, onGrade, onExit }: { queue: Entry[]; onGrade: (id: str
         <span>{KIND_LABEL[current.kind]} · {index + 1} of {cards.length}</span>
         <button onClick={onExit} className="rounded-lg px-2 py-1 hover:bg-line/50">End session</button>
       </div>
-      <ProgressBar percent={(index / cards.length) * 100} />
+      <ProgressBar percent={(index / cards.length) * 100} label="Cards done in this session" />
       <h2 className="mt-5 text-center text-2xl font-semibold wrap-anywhere">{current.term}</h2>
       {shown ? (
         <div className="mt-4" aria-live="polite">
@@ -98,11 +100,13 @@ export default function LearnView() {
   const [kind, setKind] = useState<EntryKind | 'all'>('all')
   const [query, setQuery] = useState('')
 
+  // Reloaded when sync brings in a change, so progress made on another device shows up here.
+  const version = useSyncVersion()
   useEffect(() => {
     setRole(loadRole())
     setProgress(loadProgress())
     setReady(true)
-  }, [])
+  }, [version])
 
   const entries = useMemo(() => (role ? entriesFor(role) : []), [role])
   const stats = counts(entries, progress, date)
@@ -170,7 +174,7 @@ export default function LearnView() {
                 </button>
               </div>
               <div className="mt-3">
-                <ProgressBar percent={stats.total ? (stats.learned / stats.total) * 100 : 0} />
+                <ProgressBar percent={stats.total ? (stats.learned / stats.total) * 100 : 0} label="Terms learned" />
               </div>
             </section>
           )}
