@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { formatShort } from '@/lib/dates'
+import { addMinutes } from '@/lib/schedule'
 import { STATUS_LABEL, type Subtask, type Target } from '@/types'
 import { IconBell, IconMore } from './Icons'
 import { TargetCheck } from './TargetCheck'
@@ -183,7 +184,7 @@ export function TargetItem({ item, overdue, moveLabel, meta = [], onSubtasks, on
                   overdue ? 'bg-warn-soft font-medium text-warn' : 'bg-line/60 text-muted'
                 }`}
               >
-                <IconBell size={13} /> {item.remindAt}
+                <IconBell size={13} /> {item.durationMin ? `${item.remindAt}–${addMinutes(item.remindAt, item.durationMin)}` : item.remindAt}
                 {overdue && ' · overdue'}
               </button>
             )}
