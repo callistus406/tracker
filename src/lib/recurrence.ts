@@ -6,6 +6,7 @@ const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 /** Longest span materialised in one call, so a bad date can never loop for long. */
 const MAX_DAYS = 400
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 export const weekdayName = (d: number) => WEEKDAYS[d] ?? ''
 
 export function occursOn(rule: Pick<Rule, 'repeat' | 'startDate' | 'endDate'>, date: string): boolean {
@@ -23,12 +24,18 @@ export function occursOn(rule: Pick<Rule, 'repeat' | 'startDate' | 'endDate'>, d
       const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
       return d.getDate() === Math.min(day ?? 1, last)
     }
+    case 'yearly': {
+      if (d.getMonth() + 1 !== rule.repeat.month) return false
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()
+      return d.getDate() === Math.min(day ?? 1, last)
+    }
   }
 }
 
 export function describeRepeat(r: Repeat): string {
   if (r.freq === 'weekly') return `Every ${weekdayName(r.day ?? 0)}`
   if (r.freq === 'monthly') return `Monthly on day ${r.day}`
+  if (r.freq === 'yearly') return `Every ${MONTHS[(r.month ?? 1) - 1]} ${r.day}`
   return r.freq === 'daily' ? 'Every day' : 'Every weekday'
 }
 
@@ -37,6 +44,7 @@ export function repeatFor(freq: Repeat['freq'], date: string): Repeat {
   const d = parseISO(date)
   if (freq === 'weekly') return { freq, day: d.getDay() }
   if (freq === 'monthly') return { freq, day: d.getDate() }
+  if (freq === 'yearly') return { freq, month: d.getMonth() + 1, day: d.getDate() }
   return { freq }
 }
 
@@ -74,6 +82,9 @@ export function instances(
         ...(rule.tags && { tags: rule.tags }),
         ...(rule.remindAt && { remindAt: rule.remindAt }),
         ...(rule.durationMin && { durationMin: rule.durationMin }),
+        ...(rule.links && { links: rule.links }),
+        // An unpaid bill stays on the list until it is paid.
+        ...(rule.tags?.includes('bill') && { carry: true }),
         createdAt: at,
         updatedAt: at,
       })
