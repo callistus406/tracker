@@ -117,12 +117,12 @@ export default function ReviewView() {
             <section className="rounded-2xl border border-line bg-surface p-4" aria-label="Weekly targets">
               <p className="text-sm text-muted">Weekly targets</p>
               <p className="text-2xl font-semibold">{w.total ? `${w.completed} of ${w.total} done` : 'None planned'}</p>
-              <div className="mt-2"><ProgressBar percent={w.percent} /></div>
+              <div className="mt-2"><ProgressBar percent={w.percent} label="Weekly targets done" /></div>
             </section>
             <section className="rounded-2xl border border-line bg-surface p-4" aria-label="Daily targets">
               <p className="text-sm text-muted">Daily targets</p>
               <p className="text-2xl font-semibold">{d.total ? `${d.completed} of ${d.total} done` : 'None planned'}</p>
-              <div className="mt-2"><ProgressBar percent={d.percent} /></div>
+              <div className="mt-2"><ProgressBar percent={d.percent} label="Daily targets done" /></div>
             </section>
           </div>
 
