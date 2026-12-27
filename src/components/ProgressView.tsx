@@ -59,7 +59,7 @@ export default function ProgressView() {
           </div>
           <p className="text-sm tabular-nums text-muted">{level.xp} XP</p>
         </div>
-        <div className="mt-3"><ProgressBar percent={(level.into / level.span) * 100} /></div>
+        <div className="mt-3"><ProgressBar percent={(level.into / level.span) * 100} label="Progress to the next level" /></div>
         <p className="mt-2 text-xs text-muted">{level.span - level.into} XP to level {level.level + 1}</p>
         <details className="mt-3">
           <summary className="cursor-pointer py-1 text-sm font-medium text-accent">How XP is earned</summary>
