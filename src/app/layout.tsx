@@ -1,11 +1,4 @@
 import type { Metadata, Viewport } from 'next'
-import { Confetti } from '@/components/Confetti'
-import { DevBanner } from '@/components/DevPanel'
-import { FocusRunner } from '@/components/FocusRunner'
-import { GameRunner } from '@/components/GameRunner'
-import { ReminderRunner } from '@/components/ReminderRunner'
-import { ServiceWorker } from '@/components/PwaSupport'
-import { SyncRunner } from '@/components/SyncRunner'
 import { ToastProvider } from '@/components/Toast'
 import { BOOT_SCRIPT } from '@/lib/accents'
 import './globals.css'
@@ -38,16 +31,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         <ToastProvider>
           {children}
-          <ServiceWorker />
-          <ReminderRunner />
-          <SyncRunner />
-          <GameRunner />
-          {/* One column for every floating status pill, so they stack instead of overlapping. */}
-          <div className="pointer-events-none fixed top-[calc(0.75rem+env(safe-area-inset-top))] right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2">
-            <FocusRunner />
-            <DevBanner />
-          </div>
-          <Confetti />
         </ToastProvider>
       </body>
     </html>
