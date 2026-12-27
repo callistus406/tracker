@@ -8,6 +8,7 @@ import { addDays, currentWeekStart, formatRange, isValidISO, weekEndOf, weekNumb
 import { useSyncVersion } from '@/lib/useSyncVersion'
 import { useTargets } from '@/lib/useTargets'
 import { PeriodNav } from './PeriodNav'
+import { ShareLink } from './ShareLink'
 import { TargetsPage } from './TargetsPage'
 
 export default function WeeklyView() {
@@ -41,9 +42,12 @@ export default function WeeklyView() {
           <p className="text-sm text-muted">Weekly targets{start === currentWeekStart() && ' · This week'}</p>
           <h1 className="text-2xl font-semibold">Week {weekNumber(start)}</h1>
           <p className="text-muted">{formatRange(start, weekEndOf(start))}</p>
-          <Link href={`/review?week=${start}`} className="mt-1 inline-block py-1 text-sm font-medium text-accent hover:underline">
-            Weekly review →
-          </Link>
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+            <Link href={`/review?week=${start}`} className="inline-block py-1 text-sm font-medium text-accent hover:underline">
+              Weekly review →
+            </Link>
+            <ShareLink from={start} to={weekEndOf(start)} />
+          </div>
         </div>
       }
       nav={
