@@ -1,7 +1,7 @@
 // Offline-first: every page is static and data is on the device, so once visited it opens with no connection.
-const VERSION = 'v9'
+const VERSION = 'v12'
 const CACHE = `shell-${VERSION}`
-const PAGES = ['/', '/daily/', '/weekly/', '/history/', '/settings/', '/expenses/', '/search/', '/review/', '/recurring/', '/progress/', '/year/', '/more/', '/learn/']
+const PAGES = ['/', '/daily/', '/weekly/', '/history/', '/settings/', '/expenses/', '/search/', '/review/', '/recurring/', '/progress/', '/year/', '/more/', '/learn/', '/life/', '/assistant/', '/sharing/']
 const EXTRA = ['/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png']
 
 // Pre-cache every page plus the scripts/styles they reference, so each screen works offline on first install.
@@ -58,6 +58,10 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url)
   if (req.method !== 'GET' || url.origin !== location.origin) return
   if (url.pathname === '/sw.js') return
+  // Shared itineraries must always come from the server, so a stopped link stops working here too.
+  if (url.pathname.startsWith('/share/')) return
+  // Shared lists change under you and can be stopped, so they and the API behind them are never served from cache.
+  if (url.pathname.startsWith('/l/') || url.pathname.startsWith('/api/')) return
 
   if (req.mode === 'navigate') e.respondWith(staleWhileRevalidate(req, { ignoreSearch: true }))
   else if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/')) e.respondWith(cacheFirst(req))
