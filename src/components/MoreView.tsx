@@ -2,10 +2,14 @@
 
 import Link from 'next/link'
 import type { ReactNode } from 'react'
-import { IconBook, IconRepeat, IconSearch, IconSliders, IconTrophy, IconWeek, IconHistory } from './Icons'
+import { IconCheck, IconShare, IconSparkle, IconHeart, IconBook, IconRepeat, IconSearch, IconSliders, IconTrophy, IconWeek, IconHistory } from './Icons'
 
 const ITEMS: { href: string; label: string; hint: string; icon: ReactNode }[] = [
   { href: '/search', label: 'Search', hint: 'Find any target or expense', icon: <IconSearch /> },
+  { href: '/assistant', label: 'Assistant', hint: 'Ask about your plan (needs a server key)', icon: <IconSparkle /> },
+  { href: '/sharing', label: 'Share', hint: 'Send someone a link to your itinerary', icon: <IconShare /> },
+  { href: '/lists', label: 'Shared lists', hint: 'A list others can tick off and add to by link', icon: <IconCheck /> },
+  { href: '/life', label: 'Life', hint: 'Inbox, birthdays and bills, and habits', icon: <IconHeart /> },
   { href: '/learn', label: 'Learn', hint: 'Workplace phrases and vocabulary for your role', icon: <IconBook /> },
   { href: '/progress', label: 'Progress', hint: 'Level, streaks, badges and insights', icon: <IconTrophy /> },
   { href: '/review', label: 'Weekly review', hint: 'How the week went, and plan the next one', icon: <IconWeek /> },
