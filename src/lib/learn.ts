@@ -1,5 +1,5 @@
-// Spaced repetition for the Learn section. Pure functions over a plain progress object;
-// the small load/save helpers at the bottom are the only code that touches storage.
+// Spaced repetition for the Learn section. Pure functions over a plain progress object; where it is
+// stored is in learnStore.ts.
 import { addDays, isValidISO } from './dates'
 import { isRole, type Entry, type EntryKind, type Role } from './vocab'
 
@@ -80,36 +80,26 @@ export function cleanProgress(raw: unknown): Progress {
   return out
 }
 
-// ---- Storage (per device; not part of sync or backups) ----
+// ---- The saved state, as the text kept in the `learn` mark (see api.marks.setLearn) ----
 
-const ROLE_KEY = 'tt-learn-role'
-const PROGRESS_KEY = 'tt-learn-progress'
+/** The fixed key of the one `learn` mark: its id is always `learn:2000-01-01`. */
+export const LEARN_KEY = '2000-01-01'
+/** Longest accepted text; 64 entries need about 4 KB. */
+export const MAX_LEARN = 20_000
 
-export function loadRole(): Role | null {
+export interface LearnState {
+  role: Role | null
+  progress: Progress
+}
+
+/** Reads the stored text, tolerating anything: a bad value gives the empty state. */
+export function parseLearn(text: unknown): LearnState {
   try {
-    const r = localStorage.getItem(ROLE_KEY)
-    return isRole(r) ? r : null
+    const raw = JSON.parse(typeof text === 'string' && text.length <= MAX_LEARN ? text : '') as { role?: unknown; progress?: unknown }
+    return { role: isRole(raw.role) ? raw.role : null, progress: cleanProgress(raw.progress) }
   } catch {
-    return null
+    return { role: null, progress: {} }
   }
 }
 
-export function saveRole(role: Role) {
-  try {
-    localStorage.setItem(ROLE_KEY, role)
-  } catch {}
-}
-
-export function loadProgress(): Progress {
-  try {
-    return cleanProgress(JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? '{}'))
-  } catch {
-    return {}
-  }
-}
-
-export function saveProgress(progress: Progress) {
-  try {
-    localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress))
-  } catch {}
-}
+export const serializeLearn = (s: LearnState) => JSON.stringify({ ...(s.role && { role: s.role }), progress: s.progress })

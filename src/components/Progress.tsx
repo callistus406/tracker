@@ -8,11 +8,12 @@ export function summarize(items: Pick<Target, 'status'>[]) {
   return { total, completed, inProgress, notStarted: total - completed - inProgress, remaining: total - completed, percent }
 }
 
-export function ProgressBar({ percent }: { percent: number }) {
+export function ProgressBar({ percent, label = 'Progress' }: { percent: number; label?: string }) {
   return (
     <div
       className="h-2 w-full overflow-hidden rounded-full bg-line"
       role="progressbar"
+      aria-label={label}
       aria-valuenow={percent}
       aria-valuemin={0}
       aria-valuemax={100}
@@ -33,7 +34,7 @@ export function ProgressCard({ items }: { items: Pick<Target, 'status'>[] }) {
         </p>
         <p className="text-xl font-semibold">{s.percent}%</p>
       </div>
-      <ProgressBar percent={s.percent} />
+      <ProgressBar percent={s.percent} label="Targets completed" />
       <p className="mt-2.5 text-xs text-muted">
         {s.total === 0
           ? 'Nothing recorded yet'

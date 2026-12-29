@@ -55,3 +55,49 @@ describe('recurrence', () => {
     expect(out[0].updatedAt).toBe('2026-12-26T00:00:00.000Z')
   })
 })
+
+describe('durations and links in quick add', () => {
+  const today = '2026-12-28'
+  it('reads "for 45 min", "for 2h", "for 1.5 hours", "for an hour" and "for half an hour"', () => {
+    expect(parseQuick('write report for 45 min', today)).toMatchObject({ title: 'write report', durationMin: 45 })
+    expect(parseQuick('deep work tomorrow 9am for 2h #focus', today)).toMatchObject({ title: 'deep work', date: '2026-12-29', remindAt: '09:00', durationMin: 120, tags: ['focus'] })
+    expect(parseQuick('read for 1.5 hours', today).durationMin).toBe(90)
+    expect(parseQuick('walk for an hour', today).durationMin).toBe(60)
+    expect(parseQuick('stretch for half an hour', today).durationMin).toBe(30)
+  })
+  it('does not treat other numbers as durations', () => {
+    expect(parseQuick('5 min walk', today)).toEqual({ title: '5 min walk', tags: [] })
+    expect(parseQuick('study for 5000 minutes', today).durationMin).toBeUndefined()
+    expect(parseQuick('gift for 3 people', today).title).toBe('gift for 3 people')
+  })
+  it('lifts web addresses out of the title into links, without the trailing full stop', () => {
+    const q = parseQuick('read https://arxiv.org/abs/1706.03762. then www.example.com/a #papers', today)
+    expect(q.links).toEqual([{ url: 'https://arxiv.org/abs/1706.03762' }, { url: 'https://www.example.com/a' }])
+    expect(q.title).toBe('read . then')
+    expect(q.tags).toEqual(['papers'])
+  })
+  it('names a target after a lone address and ignores unsafe ones', () => {
+    expect(parseQuick('https://arxiv.org/abs/1706.03762', today)).toMatchObject({ title: 'arxiv.org/abs/1706.03762', links: [{ url: 'https://arxiv.org/abs/1706.03762' }] })
+    expect(parseQuick('javascript:alert(1) now', today).links).toBeUndefined()
+  })
+})
+
+describe('parseQuick on the Weekly page', () => {
+  const TODAY = '2026-12-29'
+  it('keeps day names, "tomorrow" and times in the title', () => {
+    expect(parseQuick('Tuesday, Dec 29, 2026 — Read the 10-K', TODAY, { days: false })).toMatchObject({ title: 'Tuesday, Dec 29, 2026 — Read the 10-K' })
+    expect(parseQuick('Call the bank tomorrow at 5pm', TODAY, { days: false })).toEqual({ title: 'Call the bank tomorrow at 5pm', tags: [] })
+  })
+  it('still reads tags, lengths and links', () => {
+    expect(parseQuick('Read paper for 45 min #research https://example.com/p', TODAY, { days: false })).toMatchObject({
+      title: 'Read paper',
+      durationMin: 45,
+      tags: ['research'],
+      links: [{ url: 'https://example.com/p' }],
+    })
+  })
+  it('is unchanged on the Daily page', () => {
+    expect(parseQuick('gym tomorrow 6pm', TODAY)).toMatchObject({ title: 'gym', date: '2026-12-30', remindAt: '18:00' })
+  })
+})
+

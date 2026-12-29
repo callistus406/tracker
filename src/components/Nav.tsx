@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import type { ReactNode } from 'react'
-import { IconDay, IconHistory, IconBook, IconHome, IconMore, IconRepeat, IconSearch, IconSliders, IconTrophy, IconWallet, IconWeek } from './Icons'
+import { IconDay, IconHeart, IconSparkle, IconHistory, IconBook, IconHome, IconMore, IconRepeat, IconSearch, IconSliders, IconTrophy, IconWallet, IconWeek } from './Icons'
 
 const NAV: { href: string; label: string; short: string; icon: ReactNode; sidebarOnly?: boolean }[] = [
   { href: '/', label: 'Dashboard', short: 'Home', icon: <IconHome /> },
@@ -12,6 +12,8 @@ const NAV: { href: string; label: string; short: string; icon: ReactNode; sideba
   { href: '/expenses', label: 'Expenses', short: 'Expenses', icon: <IconWallet /> },
   { href: '/history', label: 'History', short: 'History', icon: <IconHistory /> },
   { href: '/search', label: 'Search', short: 'Search', icon: <IconSearch />, sidebarOnly: true },
+  { href: '/assistant', label: 'Assistant', short: 'Assistant', icon: <IconSparkle />, sidebarOnly: true },
+  { href: '/life', label: 'Life', short: 'Life', icon: <IconHeart />, sidebarOnly: true },
   { href: '/learn', label: 'Learn', short: 'Learn', icon: <IconBook />, sidebarOnly: true },
   { href: '/progress', label: 'Progress', short: 'Progress', icon: <IconTrophy />, sidebarOnly: true },
   { href: '/review', label: 'Weekly Review', short: 'Review', icon: <IconWeek />, sidebarOnly: true },

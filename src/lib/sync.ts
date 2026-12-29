@@ -1,5 +1,6 @@
 // Copies changes between this device and the server. The device stays usable without it.
 import { applyRemote, localRecords } from './api'
+import { addConflicts, findConflicts } from './conflicts'
 import { cleanRecord, recordKey, type SyncRecord } from './records'
 
 const PASS_KEY = 'tt-passcode'
@@ -68,6 +69,7 @@ async function run() {
   // At least one request, even with nothing to upload, to receive other devices' changes.
   for (let i = 0; i === 0 || i < changes.length; i += BATCH) remote = await post(code, changes.slice(i, i + BATCH))
   if (passcode() !== code) return // disconnected while waiting
+  addConflicts(findConflicts(changes, remote)) // before applying, while this device's copies are still known
   const changed = applyRemote(remote)
   localStorage.setItem(SENT_KEY, JSON.stringify(Object.fromEntries(remote.map((r) => [recordKey(r.kind, r.id), r.updatedAt]))))
   localStorage.setItem(LAST_KEY, String(Date.now()))

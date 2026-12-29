@@ -1,6 +1,8 @@
 import { MongoClient, type Collection, type Db } from 'mongodb'
 import type { ReminderSettings } from '../reminderRules'
+import type { ListItem } from '../lists'
 import type { SyncRecord } from '../records'
+import type { SharePayload } from '../share'
 import type { PushTimer } from '../timerPush'
 
 export type RecordDoc = SyncRecord & { _id: string }
@@ -18,6 +20,33 @@ export interface PushDoc {
   /** The timer running on this device, so the server can announce its end. */
   timer?: PushTimer
   updatedAt: string
+}
+
+/** A shared itinerary. The link's token is never stored, only its hash. */
+export interface ShareDoc {
+  /** SHA-256 of the token. */
+  _id: string
+  /** For the owner's list; separate from the token. */
+  id: string
+  payload: SharePayload
+  createdAt: string
+  /** ISO time, or null for no expiry. */
+  expiresAt: string | null
+  views: number
+}
+
+/** A list shared with other people. Like a share, the link's token is never stored, only its hash. */
+export interface ListDoc {
+  /** SHA-256 of the token. */
+  _id: string
+  /** For the owner's management list; separate from the token. */
+  id: string
+  title: string
+  items: ListItem[]
+  createdAt: string
+  updatedAt: string
+  /** ISO time, or null for no expiry. */
+  expiresAt: string | null
 }
 
 // Kept on globalThis so dev hot reloads reuse one connection pool.
@@ -41,3 +70,12 @@ export async function records(): Promise<Collection<RecordDoc>> {
 export async function pushDevices(): Promise<Collection<PushDoc>> {
   return (await database()).collection<PushDoc>('push')
 }
+
+export async function lists(): Promise<Collection<ListDoc>> {
+  return (await database()).collection<ListDoc>('lists')
+}
+
+export async function shares(): Promise<Collection<ShareDoc>> {
+  return (await database()).collection<ShareDoc>('shares')
+}
+

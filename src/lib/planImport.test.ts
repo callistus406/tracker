@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from './api'
-import { parsePlan, planTargetCount } from './planImport'
-import { cleanLinks, cleanRecord, cleanUrl } from './records'
+import { dateFromTitle, parsePlan, planTargetCount, plannedDayCount } from './planImport'
+import { cleanItem, cleanLinks, cleanRecord, cleanUrl } from './records'
+import { addDays, today } from './dates'
 
 const WEEK = '2026-12-21'
 
@@ -119,3 +120,89 @@ describe('reference links', () => {
     expect(p.problems[0]).toMatch(/not a web address/)
   })
 })
+
+describe('placing targets on days', () => {
+  it('reads the day from a title, only when weekday and date agree', () => {
+    expect(dateFromTitle('Monday, Dec 28, 2026 — Unit Economics')).toBe('2026-12-28')
+    expect(dateFromTitle('Sat, Jan 02, 2027 — x')).toBe('2027-01-02')
+    expect(dateFromTitle('Tuesday, Dec 28, 2026 — wrong weekday')).toBeUndefined()
+    expect(dateFromTitle('Monday, Feb 30, 2027 — impossible date')).toBeUndefined()
+    expect(dateFromTitle('Read three papers')).toBeUndefined()
+  })
+  it('keeps an inferred day only inside its week, and accepts an explicit date and time', () => {
+    const p = parsePlan(JSON.stringify({ weeks: [{ week: '2026-12-28', targets: [{ title: 'Monday, Dec 28, 2026 — a' }, { title: 'Monday, Jan 04, 2027 — next week' }, { title: 'b', date: '2026-12-30', remindAt: '09:30', durationMin: 45 }, { title: 'c', remindAt: '9am' }] }] }), WEEK)
+    expect(p.weeks[0].targets.map((t) => t.date)).toEqual(['2026-12-28', undefined, '2026-12-30'])
+    expect(p.weeks[0].targets[2]).toMatchObject({ remindAt: '09:30', durationMin: 45 })
+    expect(p.problems.join('|')).toMatch(/remindAt/)
+    expect(plannedDayCount(p)).toBe(2)
+  })
+  it('imports onto the Daily page when asked, skipping a repeat', async () => {
+    const p = parsePlan(JSON.stringify({ weeks: [{ week: '2026-12-28', targets: [{ title: 'Monday, Dec 28, 2026 — a', durationMin: 60 }, { title: 'No day given' }] }] }), WEEK)
+    const { week, targets } = p.weeks[0]
+    expect(await api.importPlan(week, targets, { asDaily: true })).toEqual({ added: 2, skipped: 0 })
+    expect((await api.daily.list('2026-12-28')).map((t) => [t.title, t.durationMin])).toEqual([['Monday, Dec 28, 2026 — a', 60]])
+    expect((await api.weekly.list(week)).map((t) => t.title)).toEqual(['No day given'])
+    expect(await api.importPlan(week, targets, { asDaily: true })).toEqual({ added: 0, skipped: 2 })
+  })
+})
+
+describe('yearly repeats and the journal', () => {
+  it('a yearly rule fires on its day, using 28 Feb for 29 Feb in other years', async () => {
+    const { occursOn } = await import('./recurrence')
+    const r = { repeat: { freq: 'yearly' as const, month: 2, day: 29 }, startDate: '2024-01-01' }
+    expect([occursOn(r, '2028-02-29'), occursOn(r, '2027-02-28'), occursOn(r, '2027-03-01'), occursOn(r, '2027-02-27')]).toEqual([true, true, false, false])
+    expect(cleanItem('rules', { _id: 'r', what: 'target', title: 'Birthday', description: '', repeat: { freq: 'yearly', day: 5 }, startDate: '2026-01-01', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' })).toBeNull()
+  })
+  it('stores, replaces and clears a journal entry, and refuses the future', async () => {
+    const day = today()
+    await api.marks.setJournal(day, '  Learned about margins  ')
+    expect((await api.marks.list()).find((m) => m.type === 'journal')?.text).toBe('Learned about margins')
+    await api.marks.setJournal(day, 'Second thought')
+    expect((await api.marks.list()).filter((m) => m.type === 'journal')).toHaveLength(1)
+    await api.marks.setJournal(day, '  ')
+    expect((await api.marks.list()).some((m) => m.type === 'journal')).toBe(false)
+    await expect(api.marks.setJournal(addDays(day, 1), 'x')).rejects.toThrow(/earlier/)
+  })
+})
+
+describe('calendar events and assistant helpers', () => {
+  it('adds calendar events to their days once', async () => {
+    const events = [
+      { title: 'Team sync', date: '2026-12-30', time: '09:30', durationMin: 60, description: 'Room 4', url: 'https://meet.example.com/x' },
+      { title: 'Holiday', date: '2027-01-01', description: '' },
+    ]
+    expect(await api.importEvents(events)).toEqual({ added: 2, skipped: 0 })
+    expect((await api.daily.list('2026-12-30'))[0]).toMatchObject({ title: 'Team sync', remindAt: '09:30', durationMin: 60, tags: ['calendar'], links: [{ url: 'https://meet.example.com/x' }] })
+    expect(await api.importEvents(events)).toEqual({ added: 0, skipped: 2 })
+  })
+})
+
+describe('parsePlan for the Daily page', () => {
+  const WEEK = '2026-12-28'
+  it('puts a plain list on the day being viewed', () => {
+    const p = parsePlan('["Read", {"title":"Write"}]', WEEK, '2026-12-30')
+    expect(p.weeks).toHaveLength(1)
+    expect(p.weeks[0].targets.map((t) => t.date)).toEqual(['2026-12-30', '2026-12-30'])
+  })
+  it('reads one named day, or several', () => {
+    const one = parsePlan('{"date":"2027-01-05","targets":["A","B"]}', WEEK)
+    expect(one.weeks).toEqual([{ week: '2027-01-04', targets: [expect.objectContaining({ title: 'A', date: '2027-01-05' }), expect.objectContaining({ title: 'B', date: '2027-01-05' })] }])
+    const many = parsePlan('{"days":[{"date":"2026-12-29","targets":["A"]},{"date":"2027-01-06","targets":["B"]},{"date":"2026-12-30","targets":["C"]}]}', WEEK)
+    expect(many.weeks.map((w) => [w.week, w.targets.map((t) => t.date)])).toEqual([
+      ['2026-12-28', ['2026-12-29', '2026-12-30']],
+      ['2027-01-04', ['2027-01-06']],
+    ])
+  })
+  it('lets a target keep its own date', () => {
+    const p = parsePlan('{"date":"2026-12-29","targets":[{"title":"A","date":"2026-12-31"},"B"]}', WEEK)
+    expect(p.weeks[0].targets.map((t) => t.date)).toEqual(['2026-12-31', '2026-12-29'])
+  })
+  it('explains what is wrong', () => {
+    expect(() => parsePlan('{"days":[{"targets":["A"]}]}', WEEK)).toThrow(/"date" must be a date/)
+    expect(() => parsePlan('{"days":[{"date":"2026-12-29"}]}', WEEK)).toThrow(/"targets" list/)
+  })
+  it('still treats a plain list as weekly targets without a day', () => {
+    expect(parsePlan('["A"]', WEEK).weeks[0].targets[0].date).toBeUndefined()
+  })
+})
+

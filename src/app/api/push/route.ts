@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Collection } from 'mongodb'
 import { normalizeSettings } from '@/lib/reminderRules'
 import { fail, passcodeError } from '@/lib/server/auth'
+import { dbFailure } from '@/lib/server/dbFailure'
 import { validZone } from '@/lib/server/localTime'
 import { pushDevices, type PushDoc } from '@/lib/server/mongo'
 import { publicKey } from '@/lib/server/push'
@@ -80,6 +81,6 @@ async function write(op: (col: Collection<PushDoc>) => Promise<unknown>) {
     return Response.json({ ok: true })
   } catch (e) {
     console.error('Push update failed', e)
-    return fail(503, 'Could not reach the database.')
+    return fail(503, dbFailure(e))
   }
 }

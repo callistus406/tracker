@@ -3,6 +3,7 @@
 import type { Category, DailyTarget, Expense, Link, Mark, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, parseISO } from './dates'
+import { LEARN_KEY, MAX_LEARN, parseLearn, serializeLearn } from './learn'
 
 export const KINDS = ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as const
 export type Kind = (typeof KINDS)[number]
@@ -33,7 +34,9 @@ const timestamp = (x: unknown) => {
 const date = (x: unknown) => (typeof x === 'string' && isValidISO(x) ? x : null)
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
-const FREQS: RepeatFreq[] = ['daily', 'weekdays', 'weekly', 'monthly']
+const FREQS: RepeatFreq[] = ['daily', 'weekdays', 'weekly', 'monthly', 'yearly']
+/** Longest journal entry. */
+export const MAX_JOURNAL = 4000
 /** A planned duration is capped at one day. */
 export const MAX_DURATION = 1440
 /** A whole number of minutes in range, or undefined. */
@@ -96,7 +99,8 @@ function cleanTemplateItems(x: unknown): TemplateItem[] {
     const tags = cleanTags(i.tags)
     const remindAt = typeof i.remindAt === 'string' && TIME.test(i.remindAt) ? i.remindAt : undefined
     const durationMin = cleanDuration(i.durationMin)
-    out.push({ title: i.title.trim().slice(0, 200), description: text(i.description, 1000), ...(tags.length && { tags }), ...(remindAt && { remindAt }), ...(durationMin && { durationMin }) })
+    const links = cleanLinks(i.links)
+    out.push({ title: i.title.trim().slice(0, 200), description: text(i.description, 1000), ...(tags.length && { tags }), ...(remindAt && { remindAt }), ...(durationMin && { durationMin }), ...(links.length && { links }) })
   }
   return out.slice(0, 50)
 }
@@ -109,7 +113,7 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
 
   if (kind === 'marks') {
     const key = date(x.key)
-    if (!key || (x.type !== 'rest' && x.type !== 'mood' && x.type !== 'intention') || x._id !== `${x.type}:${key}`) return null
+    if (!key || (x.type !== 'rest' && x.type !== 'mood' && x.type !== 'intention' && x.type !== 'journal' && x.type !== 'learn') || x._id !== `${x.type}:${key}`) return null
     const mark: Mark = { ...base, type: x.type, key }
     if (x.type === 'mood') {
       if (typeof x.value !== 'number' || !Number.isInteger(x.value) || x.value < 1 || x.value > 5) return null
@@ -118,6 +122,15 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
     if (x.type === 'intention') {
       const t = text(x.text, 280).trim()
       if (!t || !isMonday(key)) return null
+      mark.text = t
+    }
+    if (x.type === 'learn') {
+      if (key !== LEARN_KEY || typeof x.text !== 'string' || x.text.length > MAX_LEARN) return null
+      mark.text = serializeLearn(parseLearn(x.text))
+    }
+    if (x.type === 'journal') {
+      const t = text(x.text, MAX_JOURNAL).trim()
+      if (!t) return null
       mark.text = t
     }
     return mark
@@ -138,13 +151,16 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
     const day = typeof rawDay === 'number' && Number.isInteger(rawDay) ? rawDay : undefined
     if (freq === 'weekly' && !(day !== undefined && day >= 0 && day <= 6)) return null
     if (freq === 'monthly' && !(day !== undefined && day >= 1 && day <= 31)) return null
+    const rawMonth = isObject(x.repeat) ? (x.repeat as Record<string, unknown>).month : undefined
+    const month = typeof rawMonth === 'number' && Number.isInteger(rawMonth) ? rawMonth : undefined
+    if (freq === 'yearly' && !(month !== undefined && month >= 1 && month <= 12 && day !== undefined && day >= 1 && day <= 31)) return null
     const end = date(x.endDate) ?? undefined
     const rule: Rule = {
       ...base,
       what: x.what,
       title,
       description: text(x.description, 1000),
-      repeat: { freq, ...((freq === 'weekly' || freq === 'monthly') && { day }) },
+      repeat: { freq, ...((freq === 'weekly' || freq === 'monthly' || freq === 'yearly') && { day }), ...(freq === 'yearly' && { month }) },
       startDate: start,
       ...(end && end >= start && { endDate: end }),
     }
@@ -154,6 +170,10 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
       if (typeof x.remindAt === 'string' && TIME.test(x.remindAt)) rule.remindAt = x.remindAt
       const durationMin = cleanDuration(x.durationMin)
       if (durationMin) rule.durationMin = durationMin
+      const links = cleanLinks(x.links)
+      if (links.length) rule.links = links
+      // A bill keeps what it costs, so marking it paid can log the expense.
+      if (typeof x.amount === 'number' && Number.isFinite(x.amount) && x.amount > 0 && x.amount <= 1e9) rule.amount = round2(x.amount)
     } else {
       if (typeof x.amount !== 'number' || !Number.isFinite(x.amount) || x.amount <= 0 || x.amount > 1e9) return null
       rule.amount = round2(x.amount)
@@ -201,7 +221,7 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
   }
   const start = date(x.weekStartDate)
   if (!start || !isMonday(start)) return null
-  return { ...target, weekStartDate: start, weekEndDate: addDays(start, 6) }
+  return { ...target, weekStartDate: start, weekEndDate: addDays(start, 6), ...(x.carry === true && { carry: true }) }
 }
 
 export function cleanRecord(x: unknown): SyncRecord | null {

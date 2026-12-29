@@ -1,7 +1,7 @@
 // XP, levels, badges and streaks. Everything is worked out from the synced data, so every device
 // shows the same numbers. Pure: no storage, no browser APIs.
 import type { DailyTarget, Expense, Mark, WeeklyTarget } from '../types'
-import { addDays } from './dates'
+import { addDays, SOMEDAY } from './dates'
 
 export interface GameData {
   daily: DailyTarget[]
@@ -21,6 +21,7 @@ const isFull = (d?: DayInfo) => !!d && d.total > 0 && d.done === d.total
 export function dayMap(daily: Pick<DailyTarget, 'date' | 'status'>[]): Map<string, DayInfo> {
   const days = new Map<string, DayInfo>()
   for (const t of daily) {
+    if (t.date === SOMEDAY) continue
     const d = days.get(t.date) ?? { total: 0, done: 0 }
     d.total++
     if (t.status === 'completed') d.done++

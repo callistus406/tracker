@@ -10,8 +10,9 @@ import { useExpenses } from '@/lib/useExpenses'
 import { currentWeekStart, formatLong, formatRange, now, today, weekEndOf, weekNumber } from '@/lib/dates'
 import { useTargets, type TargetsApi } from '@/lib/useTargets'
 import type { Target } from '@/types'
-import { finishWelcome, loadHidden, welcomeDone, type DashCard } from '@/lib/dashboard'
-import { FocusPick, IntentionCard, LearnCard, LevelCard, MoodCard, OnThisDay } from './DashboardCards'
+import { loadHidden, type DashCard } from '@/lib/dashboard'
+import { GetStartedCard } from './GetStartedCard'
+import { BriefingCard, FocusPick, IntentionCard, LearnCard, LevelCard, MoodCard, OnThisDay } from './DashboardCards'
 import { IconSearch, IconSliders } from './Icons'
 import { ProgressBar, summarize } from './Progress'
 import { TargetCheck } from './TargetCheck'
@@ -43,7 +44,7 @@ function Card<T extends Target>({
         <p className="text-2xl font-semibold">{s.percent}%</p>
       </div>
       <div className="mt-3">
-        <ProgressBar percent={s.percent} />
+        <ProgressBar percent={s.percent} label="Today’s targets completed" />
         <p className="mt-2 text-xs text-muted">
           {s.completed} of {s.total} completed · {s.remaining} remaining
         </p>
@@ -102,10 +103,8 @@ export default function DashboardView() {
   }, [])
   const [nudge, setNudge] = useState(false)
   const [hidden, setHidden] = useState<DashCard[]>([])
-  const [welcome, setWelcome] = useState(false)
   useEffect(() => {
     setHidden(loadHidden())
-    setWelcome(!welcomeDone() && !hasData())
   }, [])
   const show = (c: DashCard) => !hidden.includes(c)
 
@@ -150,29 +149,7 @@ export default function DashboardView() {
           </button>
         </div>
       )}
-      {welcome && (
-        <section className="rounded-2xl border border-line bg-surface p-4 sm:p-5" aria-labelledby="welcome">
-          <h2 id="welcome" className="font-semibold">Welcome 👋</h2>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted">
-            <li>Add a target on Daily. Quick add understands “gym tomorrow 6pm #health”.</li>
-            <li>Swipe left or right on Daily and Weekly to change the day or week.</li>
-            <li>Finish targets to earn XP, build streaks and unlock badges.</li>
-            <li>Your data stays on this device. Back it up or connect sync in Settings.</li>
-          </ul>
-          <div className="mt-3 flex gap-2">
-            <Link href="/daily" onClick={finishWelcome} className="rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-accent-fg">Add my first target</Link>
-            <button
-              onClick={() => {
-                finishWelcome()
-                setWelcome(false)
-              }}
-              className="rounded-xl px-4 py-2.5 text-sm text-muted hover:bg-line/50"
-            >
-              Got it
-            </button>
-          </div>
-        </section>
-      )}
+      <GetStartedCard />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <Card
           title="Today"
@@ -191,6 +168,7 @@ export default function DashboardView() {
           empty="No targets for this week yet."
         />
       </div>
+      {show('briefing') && <BriefingCard />}
       {show('focus') && <FocusPick />}
       {show('level') && <LevelCard />}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -204,7 +182,7 @@ export default function DashboardView() {
         </div>
         {cfg.budget > 0 && (
           <div className="mt-3">
-            <ProgressBar percent={Math.min(100, (monthTotal / cfg.budget) * 100)} />
+            <ProgressBar percent={Math.min(100, (monthTotal / cfg.budget) * 100)} label="Monthly budget used" />
             <p className="mt-2 text-xs text-muted">
               {monthTotal > cfg.budget ? `${money(monthTotal - cfg.budget, cfg.currency)} over` : `${money(cfg.budget - monthTotal, cfg.currency)} left`} of{' '}
               {money(cfg.budget, cfg.currency)}

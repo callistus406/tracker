@@ -1,8 +1,9 @@
 // Per-device choices about the home screen: which optional cards show, and whether the welcome card was closed.
 
-export type DashCard = 'level' | 'focus' | 'spending' | 'mood' | 'intention' | 'onthisday' | 'learn'
+export type DashCard = 'briefing' | 'level' | 'focus' | 'spending' | 'mood' | 'intention' | 'onthisday' | 'learn'
 
 export const DASH_CARDS: { id: DashCard; label: string }[] = [
+  { id: 'briefing', label: 'Briefing' },
   { id: 'focus', label: 'Your focus for today' },
   { id: 'level', label: 'Level and streak' },
   { id: 'spending', label: 'Spending this month' },

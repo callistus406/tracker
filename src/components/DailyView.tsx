@@ -10,8 +10,10 @@ import { useToast } from './Toast'
 import { useTargets } from '@/lib/useTargets'
 import { summarize } from './Progress'
 import { PeriodNav } from './PeriodNav'
+import { ShareLink } from './ShareLink'
 import { TargetsPage } from './TargetsPage'
 import { WeekStrip } from './WeekStrip'
+import { JournalCard, ScheduleCard } from './DayExtras'
 
 export default function DailyView() {
   const pathname = usePathname()
@@ -60,7 +62,7 @@ export default function DailyView() {
     <TargetsPage
       t={t}
       adapter={api.daily}
-      meta={(i) => [...(i.goalId && goals[i.goalId] ? [`↗ ${goals[i.goalId]}`] : []), ...(i.ruleId ? ['↻ repeats'] : []), ...(i.carry ? ['carries over'] : [])]}
+      meta={(i) => [...(i.goalId && goals[i.goalId] ? [`↗ ${goals[i.goalId]}`] : []), ...(i.ruleId ? ['↻ repeats'] : [])]}
       periodKey={date}
       noun="day"
       onStep={(dir) => go(addDays(date, dir))}
@@ -68,16 +70,19 @@ export default function DailyView() {
         <div>
           <p className="text-sm text-muted">Daily targets{date === today() && ' · Today'}</p>
           <h1 className="text-2xl font-semibold">{formatLong(date)}</h1>
-          {date <= today() && (
-            <button
-              onClick={toggleRest}
-              aria-pressed={isRest}
-              title="One a week. It keeps your streak going without counting toward it."
-              className={`mt-1.5 rounded-full px-3 py-1.5 text-xs ${isRest ? 'bg-accent-soft font-medium text-accent' : 'border border-line text-muted hover:bg-line/50'}`}
-            >
-              {isRest ? '🛌 Rest day · undo' : '🛌 Make this a rest day'}
-            </button>
-          )}
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {date <= today() && (
+              <button
+                onClick={toggleRest}
+                aria-pressed={isRest}
+                title="One a week. It keeps your streak going without counting toward it."
+                className={`rounded-full px-3 py-1.5 text-xs ${isRest ? 'bg-accent-soft font-medium text-accent' : 'border border-line text-muted hover:bg-line/50'}`}
+              >
+                {isRest ? '🛌 Rest day · undo' : '🛌 Make this a rest day'}
+              </button>
+            )}
+            <ShareLink from={weekStart} to={addDays(weekStart, 6)} />
+          </div>
         </div>
       }
       nav={
@@ -93,12 +98,16 @@ export default function DailyView() {
         />
       }
       strip={
-        <WeekStrip
-          weekStart={weekStart}
-          selected={date}
-          days={{ ...week, [date]: { total: live.total, completed: live.completed } }}
-          onSelect={go}
-        />
+        <>
+          <WeekStrip
+            weekStart={weekStart}
+            selected={date}
+            days={{ ...week, [date]: { total: live.total, completed: live.completed } }}
+            onSelect={go}
+          />
+          <ScheduleCard items={t.items} />
+          <JournalCard date={date} />
+        </>
       }
     />
   )

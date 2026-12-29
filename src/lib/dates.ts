@@ -17,6 +17,12 @@ export const isValidISO = (s: string | null): s is string =>
 // With developer tools on, "now" can be shifted so dates, streaks, recurring items and reminders can
 // be tested without changing the device clock. Only calendar logic uses it: records are still stamped
 // with the real time, so edits made while time-travelling sort correctly when synced.
+/**
+ * Where targets that have no day yet (the inbox) are kept. It is far in the future so they stay out of every day list,
+ * history and streak, and it is skipped by the totals that read all days.
+ */
+export const SOMEDAY = '2099-12-31'
+
 export const DEV_KEY = 'tt-dev'
 const OFFSET_KEY = 'tt-dev-offset'
 let offset: number | null = null

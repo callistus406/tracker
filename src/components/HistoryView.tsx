@@ -149,7 +149,7 @@ export default function HistoryView() {
                 </p>
                 <p className="shrink-0 text-sm font-semibold">{r.percent}%</p>
               </div>
-              <ProgressBar percent={r.percent} />
+              <ProgressBar percent={r.percent} label={`${r.percent}% completed`} />
               <p className="mt-2 text-xs text-muted">
                 {r.completed} of {r.total} completed · {r.remaining} remaining
               </p>

@@ -35,10 +35,31 @@ describe('targets', () => {
   it('moves open carry-over targets to today and leaves the others', async () => {
     const y = addDays(today(), -1)
     const c = await api.daily.create(y, { title: 'Carry me', description: '', carry: true })
-    const stay = await api.daily.create(y, { title: 'Stay', description: '' })
+    const stay = await api.daily.create(y, { title: 'Stay', description: '', carry: false })
     const list = await api.daily.list(today())
     expect(list.find((t) => t._id === c._id)?.movedFrom).toBe(y)
     expect(list.some((t) => t._id === stay._id)).toBe(false)
+  })
+  it('carries over by default, unless told not to, and never for the inbox or calendar events', async () => {
+    const y = addDays(today(), -1)
+    const auto = await api.daily.create(y, { title: 'Default', description: '' })
+    const off = await api.daily.create(y, { title: 'Opted out', description: '', carry: false })
+    const inbox = await api.daily.create('2099-12-31', { title: 'Saved', description: '' })
+    expect(auto.carry).toBe(true)
+    expect(off.carry).toBeUndefined()
+    expect(inbox.carry).toBeUndefined()
+    await api.importEvents([{ date: y, title: 'Standup', description: '', time: '09:00', durationMin: 15 }])
+    const list = await api.daily.list(today())
+    expect(list.map((t) => t.title)).toContain('Default')
+    expect(list.map((t) => t.title)).not.toContain('Opted out')
+    expect(list.map((t) => t.title)).not.toContain('Standup')
+    expect((await api.daily.list(y)).map((t) => t.title).sort()).toEqual(['Opted out', 'Standup'])
+  })
+  it('lets a target stop carrying over by editing it', async () => {
+    const y = addDays(today(), -1)
+    const t = await api.daily.create(y, { title: 'Changed my mind', description: '' })
+    expect((await api.daily.update(t._id, { carry: false })).carry).toBeUndefined()
+    expect((await api.daily.list(today())).some((x) => x._id === t._id)).toBe(false)
   })
   it('counts daily targets toward a weekly goal', async () => {
     const wk = weekStartOf(today())
@@ -232,6 +253,117 @@ describe('durations on rules and templates', () => {
     expect(added.find((t) => t.title === 'Deep work')?.durationMin).toBe(90)
     const rec = localRecords().find((r) => r.id === tpl._id)!
     expect(cleanRecord({ ...rec, data: { ...rec.data!, items: [{ title: 'x', description: '', durationMin: 'long' }] } as never })?.data).toMatchObject({ items: [{ title: 'x' }] })
+  })
+})
+
+describe('placing planned weekly targets on their days', () => {
+  const WEEK = '2026-12-28' // a Monday
+  const plan = async () => {
+    await api.weekly.create(WEEK, { title: 'Monday, Dec 28, 2026 — Read the paper', description: 'Notes', tags: ['research'], durationMin: 60, links: [{ url: 'https://example.com/p' }], subtasks: [{ id: 's1', title: 'Skim', done: true }] })
+    await api.weekly.create(WEEK, { title: 'Wednesday, Dec 30, 2026 — Write it up', description: '' })
+    await api.weekly.create(WEEK, { title: 'Finish the week review', description: '' }) // names no day: stays weekly
+    await api.weekly.create(WEEK, { title: 'Friday, Dec 25, 2026 — Wrong week', description: '' }) // outside its week: stays weekly
+  }
+
+  it('moves each one to the day it names, keeping its details', async () => {
+    await plan()
+    const r = await api.placeOnDays()
+    expect(r).toMatchObject({ moved: 2, skipped: 0 })
+    const mon = await api.daily.list('2026-12-28')
+    expect(mon).toHaveLength(1)
+    expect(mon[0]).toMatchObject({ title: 'Monday, Dec 28, 2026 — Read the paper', description: 'Notes', tags: ['research'], durationMin: 60, links: [{ url: 'https://example.com/p' }] })
+    expect(mon[0].subtasks?.[0]).toMatchObject({ title: 'Skim', done: true })
+    expect(await api.daily.list('2026-12-30')).toHaveLength(1)
+    expect((await api.weekly.list(WEEK)).map((t) => t.title).sort()).toEqual(['Finish the week review', 'Friday, Dec 25, 2026 — Wrong week'])
+  })
+
+  it('is safe to repeat, and leaves a weekly target whose day already has the same one', async () => {
+    await plan()
+    await api.daily.create('2026-12-30', { title: 'wednesday, dec 30, 2026 — write it up', description: '' })
+    expect(await api.placeOnDays()).toMatchObject({ moved: 1, skipped: 1 })
+    expect(await api.placeOnDays()).toMatchObject({ moved: 0, skipped: 1 })
+    expect(await api.daily.list('2026-12-28')).toHaveLength(1)
+  })
+
+  it('leaves alone the ids it is told to skip, and reports what it moved', async () => {
+    await plan()
+    const [mon] = await api.weekly.list(WEEK)
+    const r = await api.placeOnDays(new Set([mon._id]))
+    expect(r.moved).toBe(1)
+    expect(r.ids).not.toContain(mon._id)
+    expect((await api.weekly.list(WEEK)).map((t) => t._id)).toContain(mon._id)
+  })
+
+  it('can be undone in full', async () => {
+    await plan()
+    const r = await api.placeOnDays()
+    await r.undo()
+    expect(await api.daily.list('2026-12-28')).toHaveLength(0)
+    expect(await api.daily.list('2026-12-30')).toHaveLength(0)
+    expect(await api.weekly.list(WEEK)).toHaveLength(4)
+  })
+})
+
+describe('weekly carry-over', () => {
+  const thisWeek = weekStartOf(today())
+  const lastWeek = addDays(thisWeek, -7)
+  it('moves an unfinished weekly target to this week by default, and leaves finished or opted-out ones', async () => {
+    const open = await api.weekly.create(lastWeek, { title: 'Open', description: '' })
+    const done = await api.weekly.create(lastWeek, { title: 'Done', description: '' })
+    await api.weekly.update(done._id, { status: 'completed' })
+    const off = await api.weekly.create(lastWeek, { title: 'Opted out', description: '', carry: false })
+    expect(open.carry).toBe(true)
+    expect(off.carry).toBeUndefined()
+    const now = await api.weekly.list(thisWeek) // opening the week brings carried targets in
+    expect(now.map((t) => t.title)).toEqual(['Open'])
+    expect(now[0]).toMatchObject({ weekStartDate: thisWeek, weekEndDate: addDays(thisWeek, 6), movedFrom: lastWeek })
+    expect((await api.weekly.list(lastWeek)).map((t) => t.title).sort()).toEqual(['Done', 'Opted out'])
+  })
+  it('can be switched off by editing, and survives sync cleaning', async () => {
+    const t = await api.weekly.create(lastWeek, { title: 'Changed mind', description: '' })
+    expect((await api.weekly.update(t._id, { carry: false })).carry).toBeUndefined()
+    expect((await api.weekly.list(thisWeek)).some((x) => x._id === t._id)).toBe(false)
+    const rec = cleanRecord({ kind: 'weekly', id: 'w1', updatedAt: '2026-12-01T00:00:00.000Z', data: { _id: 'w1', title: 'x', description: '', status: 'not_started', weekStartDate: '2026-12-21', weekEndDate: '2026-12-27', carry: true, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' } })
+    expect((rec?.data as { carry?: boolean }).carry).toBe(true)
+  })
+})
+
+describe('paying a bill', () => {
+  const dayOfMonth = Number(today().slice(8))
+  const bill = (extra = {}) => ({ what: 'target' as const, title: 'Rent', description: '', tags: ['date', 'bill'], amount: 120, repeat: { freq: 'monthly' as const, day: dayOfMonth }, startDate: today(), ...extra })
+
+  it('logs the expense when the bill is marked paid, and takes it back when un-marked, never twice', async () => {
+    const rule = await api.rules.create(bill())
+    const due = (await api.daily.list(today())).find((t) => t.ruleId === rule._id)!
+    expect(due.carry).toBe(true) // an unpaid bill stays on the list
+    expect(await api.expenses.list(today(), today())).toEqual([])
+
+    await api.daily.update(due._id, { status: 'completed' })
+    await api.daily.update(due._id, { status: 'completed' })
+    let spent = await api.expenses.list(today(), today())
+    expect(spent).toHaveLength(1)
+    expect(spent[0]).toMatchObject({ amount: 120, category: 'bills', note: 'Rent', date: today() })
+
+    await api.daily.update(due._id, { status: 'not_started' })
+    expect(await api.expenses.list(today(), today())).toEqual([])
+    await api.daily.update(due._id, { status: 'completed' })
+    spent = await api.expenses.list(today(), today())
+    expect(spent).toHaveLength(1)
+  })
+
+  it('leaves a bill alone when its expense is logged automatically, or it has no amount', async () => {
+    const auto = await api.rules.create(bill({ title: 'Internet' }), 'bill-auto')
+    await api.rules.create({ what: 'expense', title: 'Internet', amount: 120, category: 'bills', repeat: auto.repeat, startDate: today() }, 'bill-auto-pay')
+    const plain = await api.rules.create(bill({ title: 'Gift', amount: undefined }))
+    const targets = await api.daily.list(today())
+    for (const r of [auto, plain]) await api.daily.update(targets.find((t) => t.ruleId === r._id)!._id, { status: 'completed' })
+    const logged = (await api.expenses.list(today(), today())).filter((e) => e._id.startsWith('paid:'))
+    expect(logged).toEqual([])
+  })
+
+  it('keeps the amount through sync cleaning', () => {
+    const r = cleanRecord({ kind: 'rules', id: 'r1', updatedAt: '2026-12-01T00:00:00.000Z', data: { _id: 'r1', what: 'target', title: 'Rent', description: '', tags: ['date', 'bill'], amount: 120, repeat: { freq: 'monthly', day: 1 }, startDate: '2026-12-01', createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' } })
+    expect((r?.data as { amount?: number }).amount).toBe(120)
   })
 })
 

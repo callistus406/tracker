@@ -1,5 +1,15 @@
+import { AutoPlace } from '@/components/AutoPlace'
+import { Confetti } from '@/components/Confetti'
+import { DevBanner } from '@/components/DevPanel'
+import { FocusRunner } from '@/components/FocusRunner'
+import { GameRunner } from '@/components/GameRunner'
+import { ReminderRunner } from '@/components/ReminderRunner'
+import { ConflictNotice } from '@/components/ConflictNotice'
+import { SyncPill } from '@/components/SyncPill'
+import { SyncRunner } from '@/components/SyncRunner'
 import { Nav } from '@/components/Nav'
-import { InstallButton } from '@/components/PwaSupport'
+import { InstallButton, ServiceWorker } from '@/components/PwaSupport'
+import { VoiceCommand } from '@/components/VoiceCommand'
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -14,6 +24,21 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         <InstallButton className="mt-8 md:hidden" />
       </main>
       <Nav variant="tabs" />
+      <VoiceCommand />
+      <AutoPlace />
+      {/* The background runners belong to the app, not to public pages such as shared itineraries. */}
+      <ServiceWorker />
+      <ReminderRunner />
+      <SyncRunner />
+      <GameRunner />
+      {/* One column for every floating status pill, so they stack instead of overlapping. */}
+      <div className="pointer-events-none fixed top-[calc(0.75rem+env(safe-area-inset-top))] right-3 z-40 flex max-w-[calc(100vw-1.5rem)] flex-col items-end gap-2">
+        <FocusRunner />
+        <SyncPill />
+        <ConflictNotice />
+        <DevBanner />
+      </div>
+      <Confetti />
     </div>
   )
 }

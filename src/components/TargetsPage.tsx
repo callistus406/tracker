@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type TouchEvent } from 'react'
-import { api } from '@/lib/api'
+import { api, plannedOnDays } from '@/lib/api'
 import { celebrate } from '@/lib/feel'
 import { startSession } from '@/lib/focus'
 import { addDays, formatRange, formatShort, now, today, weekEndOf, weekStartOf } from '@/lib/dates'
@@ -11,6 +11,8 @@ import type { Adapter, TargetsApi } from '@/lib/useTargets'
 import type { Target } from '@/types'
 import { IconPlus, IconSliders } from './Icons'
 import { ImportPlanDialog } from './ImportPlanDialog'
+import { MicButton } from './MicButton'
+import { useSnapshot } from '@/lib/useSnapshot'
 import { ProgressCard } from './Progress'
 import { TargetForm, type FormValues } from './TargetForm'
 import { TargetItem } from './TargetItem'
@@ -42,6 +44,8 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
   const [tag, setTag] = useState<string | null>(null)
   const [templates, setTemplates] = useState(false)
   const [importing, setImporting] = useState(false)
+  const snap = useSnapshot()
+  const planned = noun === 'week' && snap ? plannedOnDays(snap.weekly).length : 0
   const touch = useRef<{ x: number; y: number } | null>(null)
 
   // Re-render each minute so "overdue" reminder chips stay accurate while the page is open.
@@ -96,17 +100,32 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
     if (!typed) return
     setQuick('')
     // "gym tomorrow 6pm #health" becomes a target on tomorrow with a reminder and a tag.
-    const q = parseQuick(typed, today())
+    // On the Weekly page a day name is part of the title ("Tuesday — read the filing"), not a date to file it under.
+    const q = parseQuick(typed, today(), { days: noun === 'day' })
     const period = q.date ? (noun === 'day' ? q.date : weekStartOf(q.date)) : periodKey
     try {
       await t.add(
-        { title: q.title, description: '', ...(q.tags.length && { tags: q.tags }), ...(noun === 'day' && q.remindAt && { remindAt: q.remindAt }) },
+        { title: q.title, description: '', ...(q.tags.length && { tags: q.tags }), ...(noun === 'day' && q.remindAt && { remindAt: q.remindAt }), ...(q.durationMin && { durationMin: q.durationMin }), ...(q.links && { links: q.links }) },
         period,
       )
       if (period !== periodKey) toast(`Added to ${label(period)}`)
     } catch (err) {
       setQuick(typed)
       t.setError((err as Error).message)
+    }
+  }
+
+  // Planned items name their day in the title; this puts them on those days (every week), with Undo.
+  const placeOnDays = async () => {
+    try {
+      const r = await api.placeOnDays()
+      t.reload()
+      toast(`Moved ${r.moved} to their days${r.skipped ? ` (${r.skipped} already there)` : ''}`, {
+        action: { label: 'Undo', onClick: () => void r.undo().then(() => { t.reload(); toast('Put back') }) },
+        ms: 10000,
+      })
+    } catch (e) {
+      t.setError((e as Error).message)
     }
   }
 
@@ -127,6 +146,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
           tags: rest.tags,
           remindAt: rest.remindAt || undefined,
           durationMin: rest.durationMin ?? undefined,
+          ...(rest.links.length && { links: rest.links }),
           repeat: repeatFor(repeat, period),
           startDate: addDays(period, 1),
         })
@@ -209,6 +229,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
           aria-label="New target title"
           className="min-w-0 flex-1 rounded-xl border border-line bg-surface px-4 py-3.5 text-base outline-none placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent/30"
         />
+        <MicButton onText={(text) => setQuick((q) => (q ? `${q} ${text}` : text).slice(0, 200))} label="Speak a target" multiline={false} />
         <button
           type="button"
           onClick={() => setForm({ title: quick.trim() })}
@@ -238,14 +259,26 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
             </>
           )}
           {noun === 'day' && (
-            <button onClick={() => setTemplates(true)} className="ml-auto rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
-              Templates
-            </button>
+            <div className="ml-auto flex flex-wrap justify-end">
+              <button onClick={() => setImporting(true)} className="rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
+                Import JSON
+              </button>
+              <button onClick={() => setTemplates(true)} className="rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
+                Templates
+              </button>
+            </div>
           )}
           {noun === 'week' && (
-            <button onClick={() => setImporting(true)} className="ml-auto rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
-              Import JSON
-            </button>
+            <div className="ml-auto flex flex-wrap justify-end">
+              {planned > 0 && (
+                <button onClick={placeOnDays} className="rounded-full px-4 py-2 text-sm font-medium text-accent hover:bg-accent-soft">
+                  Show {planned} on their days
+                </button>
+              )}
+              <button onClick={() => setImporting(true)} className="rounded-full px-4 py-2 text-sm text-accent hover:bg-accent-soft">
+                Import JSON
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -320,7 +353,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
         </ul>
       )}
 
-      {importing && <ImportPlanDialog week={periodKey} onClose={() => setImporting(false)} onImported={t.reload} />}
+      {importing && <ImportPlanDialog week={noun === 'day' ? weekStartOf(periodKey) : periodKey} date={noun === 'day' ? periodKey : undefined} onClose={() => setImporting(false)} onImported={t.reload} />}
       {templates && <TemplatesDialog date={periodKey} onClose={() => setTemplates(false)} onApplied={t.reload} />}
 
       {form && (

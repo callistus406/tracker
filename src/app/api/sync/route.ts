@@ -1,5 +1,6 @@
 import { cleanRecord } from '@/lib/records'
 import { fail, passcodeError } from '@/lib/server/auth'
+import { dbFailure } from '@/lib/server/dbFailure'
 import { records } from '@/lib/server/mongo'
 import { upsert } from '@/lib/server/upsert'
 
@@ -30,6 +31,6 @@ export async function POST(req: Request) {
     return Response.json({ records: all })
   } catch (e) {
     console.error('Sync failed', e)
-    return fail(503, 'Could not reach the database.')
+    return fail(503, dbFailure(e))
   }
 }

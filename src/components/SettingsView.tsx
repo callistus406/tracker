@@ -19,10 +19,13 @@ import { syncStatus } from '@/lib/sync'
 import { DEFAULT_FEEL, loadFeel, previewFeel, saveFeel, SOUNDS, type Feel } from '@/lib/feel'
 import { clockOffset, DEV_KEY, devEnabled, setClockOffset } from '@/lib/dates'
 import { BackupCard } from './BackupCard'
+import { CalendarImportCard } from './CalendarImportCard'
 import { ACCENTS, applyAccent } from '@/lib/accents'
 import { DASH_CARDS, loadHidden, saveHidden, type DashCard } from '@/lib/dashboard'
 import { DevPanel } from './DevPanel'
 import { SyncCard } from './SyncCard'
+import { PlanningCard } from './PlanningCard'
+import { VoiceCard } from './VoiceCard'
 import { useToast } from './Toast'
 
 type Theme = 'system' | 'light' | 'dark'
@@ -367,6 +370,10 @@ export default function SettingsView() {
         </ul>
       </section>
 
+      <PlanningCard />
+
+      <VoiceCard />
+
       <section id="appearance" className={card} aria-labelledby="look">
         <h2 id="look" className="font-semibold">Appearance</h2>
         <div className="mt-3 flex rounded-xl border border-line p-0.5 text-sm sm:inline-flex">
@@ -437,6 +444,7 @@ export default function SettingsView() {
       <SyncCard />
 
       <BackupCard />
+      <CalendarImportCard />
 
       {dev && <DevPanel onClose={() => setDev(false)} />}
     </div>
