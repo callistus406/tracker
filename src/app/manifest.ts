@@ -19,8 +19,11 @@ export default function manifest(): MetadataRoute.Manifest {
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
       { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
+    // Sharing a page or text to the installed app lands in the inbox, ready to save.
+    share_target: { action: '/life/', method: 'GET', params: { title: 'title', text: 'text', url: 'url' } },
     shortcuts: [
       { name: 'Today', url: '/daily', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'Inbox', url: '/life?tab=inbox', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
       { name: 'This week', url: '/weekly', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
     ],
   }
