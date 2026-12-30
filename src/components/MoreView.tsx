@@ -9,7 +9,7 @@ const ITEMS: { href: string; label: string; hint: string; icon: ReactNode }[] = 
   { href: '/assistant', label: 'Assistant', hint: 'Ask about your plan (needs a server key)', icon: <IconSparkle /> },
   { href: '/sharing', label: 'Share', hint: 'Send someone a link to your itinerary', icon: <IconShare /> },
   { href: '/lists', label: 'Shared lists', hint: 'A list others can tick off and add to by link', icon: <IconCheck /> },
-  { href: '/life', label: 'Life', hint: 'Inbox, birthdays and bills, and habits', icon: <IconHeart /> },
+  { href: '/life', label: 'Life', hint: 'Inbox, birthdays and bills, habits, and money owed to you or by you', icon: <IconHeart /> },
   { href: '/learn', label: 'Learn', hint: 'Workplace phrases and vocabulary for your role', icon: <IconBook /> },
   { href: '/progress', label: 'Progress', hint: 'Level, streaks, badges and insights', icon: <IconTrophy /> },
   { href: '/review', label: 'Weekly review', hint: 'How the week went, and plan the next one', icon: <IconWeek /> },

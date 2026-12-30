@@ -9,12 +9,14 @@ import { cleanUrl } from '@/lib/records'
 import { useSnapshot } from '@/lib/useSnapshot'
 import { MicButton } from './MicButton'
 import { DatesTab, HabitsTab, lifeField } from './LifeTabs'
+import { OwedTab } from './OwedTab'
 import { useToast } from './Toast'
 
 const TABS = [
   { id: 'inbox', label: 'Inbox' },
   { id: 'dates', label: 'Dates & bills' },
   { id: 'habits', label: 'Habits' },
+  { id: 'owed', label: 'Debts' },
 ] as const
 type Tab = (typeof TABS)[number]['id']
 
@@ -55,6 +57,7 @@ export default function LifeView() {
       {tab === 'inbox' && <InboxTab prefill={shared} />}
       {tab === 'dates' && <DatesTab />}
       {tab === 'habits' && <HabitsTab />}
+      {tab === 'owed' && <OwedTab />}
     </div>
   )
 }

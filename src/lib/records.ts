@@ -1,13 +1,13 @@
 // Record shapes shared by the device and the server. Both treat incoming data (backup files, sync
 // requests, sync responses) as untrusted and pass it through here.
-import type { Category, DailyTarget, Expense, Link, Mark, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Debt, Expense, Link, Mark, Payment, RepeatFreq, Rule, Status, Subtask, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, parseISO } from './dates'
 import { LEARN_KEY, MAX_LEARN, parseLearn, serializeLearn } from './learn'
 
-export const KINDS = ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as const
+export const KINDS = ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks', 'debts'] as const
 export type Kind = (typeof KINDS)[number]
-export type Item = DailyTarget | WeeklyTarget | Expense | Rule | Template | Mark
+export type Item = DailyTarget | WeeklyTarget | Expense | Rule | Template | Mark | Debt
 
 /** One synced change; `data: null` means the item was deleted at `updatedAt`. */
 export interface SyncRecord {
@@ -44,6 +44,9 @@ export const cleanDuration = (x: unknown): number | undefined =>
   typeof x === 'number' && Number.isInteger(x) && x >= 1 && x <= MAX_DURATION ? x : undefined
 
 export const MAX_TAGS = 8
+/** Most payments one debt can hold, and the largest amount, as for expenses. */
+export const MAX_PAYMENTS = 50
+export const MAX_MONEY = 1e9
 export const MAX_LINKS = 10
 
 /** A normalised http(s) address, or undefined. Other schemes (javascript:, data:…) are refused. */
@@ -180,6 +183,18 @@ export function cleanItem(kind: Kind, x: unknown): Item | null {
       rule.category = CATEGORY_IDS.includes(x.category as string) ? (x.category as Category) : 'other'
     }
     return rule
+  }
+
+  if (kind === 'debts') {
+    const day = date(x.date)
+    const person = text(x.person, 80).trim()
+    if (!day || !person || typeof x.amount !== 'number' || !Number.isFinite(x.amount) || x.amount <= 0 || x.amount > MAX_MONEY) return null
+    const due = date(x.due)
+    const payments = (Array.isArray(x.payments) ? x.payments : []).flatMap((p): Payment[] => {
+      if (!isObject(p) || !isId(p.id) || !date(p.date) || typeof p.amount !== 'number' || !Number.isFinite(p.amount) || p.amount <= 0 || p.amount > MAX_MONEY) return []
+      return [{ id: p.id, amount: round2(p.amount), date: p.date as string }]
+    })
+    return { ...base, person, amount: round2(x.amount), note: text(x.note, 200), date: day, ...(x.owing === true && { owing: true }), ...(due && due >= day && { due }), ...(payments.length && { payments: payments.slice(0, MAX_PAYMENTS) }) } satisfies Debt
   }
 
   if (kind === 'expenses') {
