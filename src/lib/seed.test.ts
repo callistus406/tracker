@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, localRecords } from './api'
-import { cleanItem, isMonday, type Kind } from './records'
+import { cleanItem, isMonday } from './records'
 import { computeGame } from './game'
 import { insights } from './insights'
-import { makeSeed, SEED_PREFIX } from './seed'
+import { makeSeed, SEED_PREFIX, type SeedData } from './seed'
 import { weekStartOf } from './dates'
 
 const TODAY = '2026-12-26'
@@ -26,7 +26,7 @@ describe('makeSeed', () => {
   })
   it('makes only valid items that survive the same cleaning as synced data', () => {
     const s = makeSeed(TODAY, 120)
-    for (const kind of ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as Kind[]) {
+    for (const kind of ['daily', 'weekly', 'expenses', 'rules', 'templates', 'marks'] as (keyof SeedData)[]) {
       for (const item of s[kind]) expect(cleanItem(kind, JSON.parse(JSON.stringify(item))), `${kind} ${item._id}`).not.toBeNull()
     }
   })

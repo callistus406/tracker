@@ -1,9 +1,10 @@
 // On-device data layer. Everything is read from and written to this browser's localStorage, so the
 // app works offline. When sync is set up (see sync.ts), changes are also copied to the server.
-import type { Category, DailyTarget, Expense, Link, Mark, MarkType, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
+import type { Category, DailyTarget, Debt, Expense, Link, Mark, MarkType, Payment, Repeat, Rule, Status, Subtask, Summary, Template, TemplateItem, WeeklyTarget } from '@/types'
 import { CATEGORIES, STATUSES } from '@/types'
 import { addDays, isValidISO, SOMEDAY, today, weekEndOf, weekStartOf } from './dates'
-import { cleanDuration, cleanItem, cleanLinks, cleanUrl, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_JOURNAL, MAX_LINKS, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
+import { owedOf } from './debts'
+import { cleanDuration, cleanItem, cleanLinks, cleanUrl, cleanSubtasks, cleanTags, isMonday, KINDS, MAX_DURATION, MAX_JOURNAL, MAX_LINKS, MAX_PAYMENTS, MAX_SUBTASKS, MAX_TAGS, recordKey, round2, type Item, type Kind, type SyncRecord } from './records'
 import { LEARN_KEY, serializeLearn, type LearnState } from './learn'
 import { paidExpenseId, payRuleId } from './life'
 import { byOrder } from './order'
@@ -46,6 +47,7 @@ interface DB {
   rules: Rule[]
   templates: Template[]
   marks: Mark[]
+  debts: Debt[]
   /** Deleted items by record key, so that sync does not bring them back. */
   deleted: Record<string, { kind: Kind; id: string; at: string }>
 }
@@ -66,10 +68,11 @@ function readDB(): DB {
       rules: Array.isArray(d.rules) ? d.rules : [],
       templates: Array.isArray(d.templates) ? d.templates : [],
       marks: Array.isArray(d.marks) ? d.marks : [],
+      debts: Array.isArray(d.debts) ? d.debts : [],
       deleted: d.deleted ?? {},
     }
   } catch {
-    return { daily: [], weekly: [], expenses: [], rules: [], templates: [], marks: [], deleted: {} }
+    return { daily: [], weekly: [], expenses: [], rules: [], templates: [], marks: [], debts: [], deleted: {} }
   }
 }
 
@@ -806,6 +809,67 @@ async function importEvents(events: CalendarEvent[]): Promise<{ added: number; s
   return { added, skipped: events.length - added }
 }
 
+/** Money other people owe the user. Payments are kept on the debt, so partial payments and undo are simple. */
+const debts = {
+  list: async (): Promise<Debt[]> => [...readDB().debts].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+
+  create: async (v: { person: string; amount: number; note?: string; date?: string; due?: string; owing?: boolean }): Promise<Debt> => {
+    const now = new Date().toISOString()
+    const db = readDB()
+    const d = cleanItem('debts', { _id: crypto.randomUUID(), person: v.person, amount: v.amount, note: v.note ?? '', date: v.date ?? today(), due: v.due || undefined, ...(v.owing && { owing: true }), createdAt: now, updatedAt: now }) as Debt | null
+    if (!d) throw new Error('Give the person’s name, an amount above zero, and valid dates')
+    if (v.due && v.due < d.date) throw new Error('The due date cannot be before the day it was lent')
+    db.debts.push(d)
+    writeDB(db)
+    return d
+  },
+
+  update: async (id: string, v: { person?: string; amount?: number; note?: string; due?: string | null; owing?: boolean }): Promise<Debt> => {
+    const db = readDB()
+    const i = db.debts.findIndex((x) => x._id === id)
+    if (i < 0) throw new Error('Debt not found')
+    const cur = db.debts[i]
+    const next = cleanItem('debts', { ...cur, ...(v.owing !== undefined && { owing: v.owing }), ...(v.person !== undefined && { person: v.person }), ...(v.amount !== undefined && { amount: v.amount }), ...(v.note !== undefined && { note: v.note }), ...(v.due !== undefined && { due: v.due || undefined }) }) as Debt | null
+    if (!next) throw new Error('Give the person’s name and an amount above zero')
+    if (v.due && v.due < cur.date) throw new Error('The due date cannot be before the day it was lent')
+    db.debts[i] = { ...next, updatedAt: stamp(cur.updatedAt) }
+    writeDB(db)
+    return db.debts[i]
+  },
+
+  /** Records money received. It cannot be more than what is still owed. */
+  addPayment: async (id: string, amount: number, date: string = today()): Promise<Debt> => {
+    const db = readDB()
+    const i = db.debts.findIndex((x) => x._id === id)
+    if (i < 0) throw new Error('Debt not found')
+    const cur = db.debts[i]
+    if (!(typeof amount === 'number' && Number.isFinite(amount) && amount > 0)) throw new Error('Enter an amount above zero')
+    if (!isValidISO(date)) throw new Error('Invalid date')
+    if (round2(amount) > owedOf(cur)) throw new Error(`Only ${owedOf(cur)} is still owed`)
+    if ((cur.payments?.length ?? 0) >= MAX_PAYMENTS) throw new Error(`A debt can hold up to ${MAX_PAYMENTS} payments`)
+    const payment: Payment = { id: crypto.randomUUID(), amount: round2(amount), date }
+    db.debts[i] = { ...cur, payments: [...(cur.payments ?? []), payment], updatedAt: stamp(cur.updatedAt) }
+    writeDB(db)
+    return db.debts[i]
+  },
+
+  removePayment: async (id: string, paymentId: string): Promise<Debt> => {
+    const db = readDB()
+    const i = db.debts.findIndex((x) => x._id === id)
+    if (i < 0) throw new Error('Debt not found')
+    const { payments, ...rest } = db.debts[i]
+    const left = (payments ?? []).filter((p) => p.id !== paymentId)
+    db.debts[i] = { ...rest, ...(left.length && { payments: left }), updatedAt: stamp(rest.updatedAt) }
+    writeDB(db)
+    return db.debts[i]
+  },
+
+  remove: async (id: string): Promise<void> => removeItem('debts', id),
+
+  /** Undo for `remove`. */
+  restore: async (debt: Debt): Promise<void> => restoreItem('debts', debt),
+}
+
 const weeklyApi = collection<WeeklyTarget>('weekly')
 
 export const api = {
@@ -814,6 +878,7 @@ export const api = {
   rules,
   templates,
   marks,
+  debts,
   search: async (q: string) => search(q),
   goalProgress: async (weekStart: string) => goalProgress(weekStart),
   daily: collection<DailyTarget>('daily'),
@@ -837,16 +902,17 @@ export interface BackupInfo {
   rules: number
   templates: number
   marks: number
+  debts: number
 }
 
 export function exportData(): { json: string; counts: BackupInfo } {
-  const { daily, weekly, expenses, rules, templates, marks } = readDB()
-  const db = { daily, weekly, expenses, rules, templates, marks }
+  const { daily, weekly, expenses, rules, templates, marks, debts } = readDB()
+  const db = { daily, weekly, expenses, rules, templates, marks, debts }
   const json = JSON.stringify({ app: 'target-tracker', version: 2, exportedAt: new Date().toISOString(), ...db }, null, 2)
   try {
     localStorage.setItem(BACKUP_KEY, String(Date.now()))
   } catch {}
-  return { json, counts: { daily: db.daily.length, weekly: db.weekly.length, expenses: db.expenses.length, rules: db.rules.length, templates: db.templates.length, marks: db.marks.length } }
+  return { json, counts: { daily: db.daily.length, weekly: db.weekly.length, expenses: db.expenses.length, rules: db.rules.length, templates: db.templates.length, marks: db.marks.length, debts: db.debts.length } }
 }
 
 export const lastBackup = (): number | null => {
@@ -856,12 +922,12 @@ export const lastBackup = (): number | null => {
 
 export const hasData = () => {
   const db = readDB()
-  return db.daily.length + db.weekly.length + db.expenses.length + db.rules.length + db.templates.length + db.marks.length > 0
+  return db.daily.length + db.weekly.length + db.expenses.length + db.rules.length + db.templates.length + db.marks.length + db.debts.length > 0
 }
 
 /** Merges a backup file into the data on this device (same id = backup wins). */
 export function importData(text: string): BackupInfo {
-  let parsed: { daily?: unknown; weekly?: unknown; expenses?: unknown; rules?: unknown; templates?: unknown; marks?: unknown }
+  let parsed: { daily?: unknown; weekly?: unknown; expenses?: unknown; rules?: unknown; templates?: unknown; marks?: unknown; debts?: unknown }
   try {
     parsed = JSON.parse(text)
   } catch {
@@ -877,6 +943,7 @@ export function importData(text: string): BackupInfo {
     rules: read<Rule>('rules', parsed.rules),
     templates: read<Template>('templates', parsed.templates),
     marks: read<Mark>('marks', parsed.marks),
+    debts: read<Debt>('debts', parsed.debts),
   }
 
   const db = readDB()
@@ -896,8 +963,9 @@ export function importData(text: string): BackupInfo {
   const rulesAll = merge('rules', db.rules, good.rules)
   const templatesAll = merge('templates', db.templates, good.templates)
   const marksAll = merge('marks', db.marks, good.marks)
-  writeDB({ daily, weekly, expenses: spend, rules: rulesAll, templates: templatesAll, marks: marksAll, deleted: db.deleted })
-  return { daily: good.daily.length, weekly: good.weekly.length, expenses: good.expenses.length, rules: good.rules.length, templates: good.templates.length, marks: good.marks.length }
+  const debtsAll = merge('debts', db.debts, good.debts)
+  writeDB({ daily, weekly, expenses: spend, rules: rulesAll, templates: templatesAll, marks: marksAll, debts: debtsAll, deleted: db.deleted })
+  return { daily: good.daily.length, weekly: good.weekly.length, expenses: good.expenses.length, rules: good.rules.length, templates: good.templates.length, marks: good.marks.length, debts: good.debts.length }
 }
 
 // ---- Sync ----

@@ -139,6 +139,30 @@ export interface TemplateItem {
   durationMin?: number
   links?: Link[]
 }
+/** One payment towards a debt. */
+export interface Payment {
+  id: string
+  amount: number
+  /** YYYY-MM-DD, when it was received. */
+  date: string
+}
+/** Money between the user and one other person. By default they owe the user; with `owing` the user owes them. What is left is `amount` minus the payments. */
+export interface Debt {
+  _id: string
+  person: string
+  /** Originally owed, in major currency units, at most 2 decimals. */
+  amount: number
+  note: string
+  /** True when the user owes the person, rather than the other way round. */
+  owing?: boolean
+  /** YYYY-MM-DD, when it was lent or borrowed. */
+  date: string
+  /** YYYY-MM-DD, when it should be paid back. */
+  due?: string
+  payments?: Payment[]
+  createdAt: string
+  updatedAt: string
+}
 /** A reusable list of daily targets. */
 export interface Template {
   _id: string

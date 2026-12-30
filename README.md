@@ -19,6 +19,7 @@ Personal daily & weekly target tracker with an expense log. A Next.js (React, Ty
 - **Share an itinerary** (More → Share, or the **Share this week** button under the title on the Daily and Weekly pages, which opens it with that week chosen) — pick a date range, leave out any target, optionally include notes and links, choose how long the link lives (1, 7, 30, 90 days or until you stop), and get a link to a read-only page. The page is a copy made at that moment: only titles, times and the notes/links you ticked are in it; status, tags, subtasks, expenses, journal, mood and everything else never leave the app. Needs sync connected (links live on your server). Stop sharing from the same page and the link stops working at once.
 - **Get started checklist** — on the home screen for new users: add a target, finish one, plan the week, turn on reminders, keep your data safe (sync or backup), pick a Learn role. Each step ticks itself; *Hide* closes it for good, and it disappears once you have more than 20 targets or finish every step.
 - **Sync status** — silent while all is well; a small pill at the top right says **Sync problem** (with *Retry* and *Details*) or **Offline · N changes saved on this device**.
+- **Debts, both ways** (Life → *Debts*) — track money people owe you and money you owe. Each side has its own list, totals and late count, with a net figure when both have something. For each debt: who, how much, what for, the day it was lent or borrowed and an optional due date. People with several debts are grouped with a total, partial payments are recorded (it won't take more than what's left), *Paid in full* settles one, and a debt past its due date shows how many days late. Everything has Undo; settled debts move into a *Settled* list, and removing a payment reopens a debt. Amounts use the currency from Settings (one currency for everything). Debts are synced, backed up and restored like targets.
 - **Sync conflicts** — if another device's newer edit replaces one you made here, a toast says so (*Review*), and Settings → Sync lists the **Replaced edits** (up to 20) with *Restore* (puts your version back and syncs it) and *Dismiss*. Deletions made here are not listed, since there is nothing to restore.
 - **Move back** — a target's ⋯ menu has *Move to yesterday* (Daily) or *Move to last week* (Weekly) beside *Move to tomorrow / next week*. An unfinished target moved into the past stops carrying over, or it would jump straight back to today; the toast says so.
 - **Weekly carry-over** — an unfinished weekly target moves to the current week by default, like daily ones; untick *Carry over if unfinished* on the target to keep it where it is. It shows "moved from …".
@@ -122,6 +123,7 @@ All pages are static client-rendered screens under [src/app/(app)](src/app/(app)
 | `Rule` | A recurring target or expense: `what`, `title`, `repeat` (`daily`/`weekdays`/`weekly`+weekday/`monthly`+day), `startDate`, `endDate?`, plus `remindAt`/`tags` or `amount`/`category` |
 | `Template` | `name` and `items[]` (title, description, tags, remindAt) |
 | `Mark` | One small note per day or week with the id `type:key`: `rest:<date>`, `mood:<date>` (1–5) or `intention:<Monday>` (text). Targets also carry `focusMin` (minutes of focus time). |
+| `Debt` | Money between you and one person: `person`, `amount` (≤ 2 decimals), `note`, `owing?` (true when *you* owe them; absent = they owe you), `date` (lent or borrowed), `due?`, `payments?[{id, amount, date}]`, timestamps. What is left is `amount` minus the payments |
 
 Recurring items get the fixed id `ruleId:date` and a fixed `updatedAt` at that day's start. Two devices (or the push server) that both create one therefore produce the identical record, and deleting one leaves a deletion record that stops it coming back.
 
@@ -132,7 +134,7 @@ Dates are local-time calendar-day strings ([src/lib/dates.ts](src/lib/dates.ts))
 
 | localStorage key | Contents | Synced |
 | --- | --- | --- |
-| `tt-data-v1` | targets, expenses, rules, templates, marks | yes |
+| `tt-data-v1` | targets, expenses, rules, templates, marks, debts | yes |
 | `tt-passcode`, `tt-synced`, `tt-last-sync` | sync credentials and bookkeeping | no |
 | `tt-reminders-v1`, `tt-fired-v1` | reminder settings and today's fired reminders | no |
 | `tt-spend-v1` | currency, monthly and per-category budgets | no |

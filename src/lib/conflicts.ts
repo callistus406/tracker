@@ -19,6 +19,7 @@ export interface Conflict {
 /** A short name for a record, for the list and the toast. */
 export function labelOf(kind: Kind, data: Item): string {
   if ('title' in data && data.title) return data.title
+  if ('person' in data && data.person) return data.owing ? `your debt to ${data.person}` : `${data.person}’s debt`
   if ('note' in data && data.note) return data.note
   if ('text' in data && data.text) return data.text
   return kind === 'marks' ? 'a note' : 'an item'
