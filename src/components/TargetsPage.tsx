@@ -61,6 +61,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
   const nextKey = addDays(periodKey, step)
   const label = (k: string) => (noun === 'day' ? formatShort(k) : formatRange(k, weekEndOf(k)))
   const moveLabel = noun === 'day' ? 'Move to tomorrow' : 'Move to next week'
+  const moveBackLabel = noun === 'day' ? 'Move to yesterday' : 'Move to last week'
 
   // Unfinished targets from the previous day/week can be copied over on request (never automatically).
   const prevKey = addDays(periodKey, -step)
@@ -155,10 +156,12 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
     }
   }
 
-  const move = async (id: string) => {
+  // An open target moved into the past would be carried straight back to today, so it stops carrying over.
+  const move = async (id: string, to: string, stopCarry = false) => {
+    const past = to < (noun === 'day' ? today() : weekStartOf(today()))
     try {
-      await t.edit(id, { period: nextKey })
-      toast(`Moved to ${label(nextKey)}`)
+      await t.edit(id, { period: to, ...(stopCarry && past && { carry: false }) })
+      toast(stopCarry && past ? `Moved to ${label(to)}. It won’t carry over again.` : `Moved to ${label(to)}`)
     } catch (e) {
       t.setError((e as Error).message)
     }
@@ -323,6 +326,7 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
               key={item._id}
               item={item}
               moveLabel={moveLabel}
+              moveBackLabel={moveBackLabel}
               meta={meta?.(item)}
               onSubtasks={(subtasks) =>
                 t
@@ -344,7 +348,8 @@ export function TargetsPage<T extends Target>({ t, adapter, periodKey, noun, hea
               }}
               onStart={() => t.setStatus(item._id, 'in_progress')}
               onEdit={() => setForm({ target: item })}
-              onMove={() => move(item._id)}
+              onMove={() => move(item._id, nextKey)}
+              onMoveBack={() => move(item._id, prevKey, item.status !== 'completed')}
               onDelete={() => remove(item._id)}
               onMoveUp={canReorder && index > 0 ? () => t.reorder(item._id, -1) : undefined}
               onMoveDown={canReorder && index < shown.length - 1 ? () => t.reorder(item._id, 1) : undefined}
