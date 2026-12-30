@@ -21,6 +21,7 @@ interface Props {
   /** Reminder time has passed and the target is still open. */
   overdue?: boolean
   moveLabel: string
+  moveBackLabel: string
   /** Small extra labels, e.g. the weekly target it counts toward. */
   meta?: string[]
   /** Called with the new checklist when a step is ticked. */
@@ -31,13 +32,14 @@ interface Props {
   onStart: () => void
   onEdit: () => void
   onMove: () => void
+  onMoveBack: () => void
   onDelete: () => void
   /** Reorder actions; left out when the list is filtered, where "up" would be ambiguous. */
   onMoveUp?: () => void
   onMoveDown?: () => void
 }
 
-export function TargetItem({ item, overdue, moveLabel, meta = [], onSubtasks, onFocus, onToggle, onStart, onEdit, onMove, onDelete, onMoveUp, onMoveDown }: Props) {
+export function TargetItem({ item, overdue, moveLabel, moveBackLabel, meta = [], onSubtasks, onFocus, onToggle, onStart, onEdit, onMove, onMoveBack, onDelete, onMoveUp, onMoveDown }: Props) {
   const [menu, setMenu] = useState(false)
   const [up, setUp] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -210,6 +212,7 @@ export function TargetItem({ item, overdue, moveLabel, meta = [], onSubtasks, on
           <div role="menu" className={`absolute right-0 z-20 w-48 ${up ? 'bottom-full mb-1' : 'top-full mt-1'} overflow-hidden rounded-xl border border-line bg-surface shadow-lg`}>
             <button role="menuitem" className={entry} onClick={run(onEdit)}>Edit</button>
             <button role="menuitem" className={entry} onClick={run(onMove)}>{moveLabel}</button>
+            <button role="menuitem" className={entry} onClick={run(onMoveBack)}>{moveBackLabel}</button>
             {onFocus && !done && (
               <>
                 {item.durationMin && <button role="menuitem" className={entry} onClick={run(() => onFocus(item.durationMin!, true))}>Start timer · {minutesLabel(item.durationMin)}</button>}
